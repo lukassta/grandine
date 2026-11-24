@@ -48,8 +48,10 @@ pub const PREFERRED_EXECUTION_GAS_LIMIT: Gas = 60_000_000;
     clippy::struct_field_names,
     reason = "struct_field_name is allowed to have config_name, as it starts with the same name as struct"
 )]
+// `remote = "Self"` turns the derived impls into inherent functions so that the
+// `Deserialize` impl below can post-process the result. See `slot_duration_ms_heze`.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(default, rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(default, rename_all = "SCREAMING_SNAKE_CASE", remote = "Self")]
 pub struct Config {
     // Meta
     pub config_name: Cow<'static, str>,
@@ -140,8 +142,15 @@ pub struct Config {
     // longer constant over the life of a chain. Upstream `configs/*.yaml` spell this
     // `SLOT_DURATION_MS_EIP8198`, while `heze-devnet` configurations key it to the fork
     // name as `SLOT_DURATION_MS_HEZE`. Accept both spellings.
+    //
+    // A configuration that omits the variable keeps its slot duration across Heze, which
+    // is how other clients treat it. The struct-level default cannot express that (it would
+    // take the value from `Config::default()`, i.e., 12 s even for 6 s networks), so the
+    // field defaults to `Duration::ZERO` and `Deserialize for Config` resolves it to
+    // `slot_duration_ms`.
     #[serde(
         alias = "SLOT_DURATION_MS_EIP8198",
+        default,
         with = "As::<DurationMilliSeconds<String>>"
     )]
     pub slot_duration_ms_heze: Duration,
@@ -272,6 +281,24 @@ pub struct Config {
     )]
     #[serde(flatten, skip_serializing)]
     pub unknown: BTreeMap<String, IgnoredAny>,
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut config = Self::deserialize(deserializer)?;
+
+        if config.slot_duration_ms_heze.is_zero() {
+            config.slot_duration_ms_heze = config.slot_duration_ms;
+        }
+
+        Ok(config)
+    }
+}
+
+impl Serialize for Config {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 impl Default for Config {
@@ -1653,6 +1680,26 @@ mod tests {
             serde_json::from_str(&json).expect("configuration variable should be recognized");
 
         assert_eq!(config.slot_duration_ms_heze, Duration::from_secs(5));
+    }
+
+    /// A 6 s network that does not mention the Heze slot duration must keep 6 s slots
+    /// rather than inherit the 12 s of `Config::default()`.
+    #[test]
+    fn slot_duration_ms_heze_defaults_to_slot_duration_ms() {
+        let config: Config = serde_json::from_str(r#"{"SLOT_DURATION_MS": "6000"}"#)
+            .expect("configuration should deserialize");
+
+        assert_eq!(config.slot_duration_ms_heze, Duration::from_secs(6));
+    }
+
+    #[test]
+    fn slot_duration_ms_heze_round_trips() {
+        let config = heze_devnet_config();
+        let json = serde_json::to_string(&config).expect("configuration should serialize");
+        let parsed: Config = serde_json::from_str(&json).expect("configuration should parse");
+
+        assert_eq!(parsed.slot_duration_ms, config.slot_duration_ms);
+        assert_eq!(parsed.slot_duration_ms_heze, config.slot_duration_ms_heze);
     }
 
     #[test]

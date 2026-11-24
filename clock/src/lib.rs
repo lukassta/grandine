@@ -2,20 +2,21 @@
 //!
 //! # Implementation
 //!
-//! This is implemented using [`try_unfold`] with [`sleep_until`]. Each iteration sleeps until the
-//! next tick's deadline, then advances the deadline by the current tick duration before looping.
-//! Some subtleties to keep in mind:
+//! This is implemented using [`try_unfold`] with [`sleep`]. Before every sleep the wall clock is
+//! read again and the time left until the next tick is recomputed from genesis. Some subtleties
+//! to keep in mind:
 //!
-//! - The API of [`sleep_until`] (as well as other timer utilities in [`tokio::time`]) uses
-//!   [`Instant`]s. [`Instant`]s are opaque. There is no way to directly convert a timestamp
-//!   (of any kind, not just Unix time) to an [`Instant`]. The hack in [`ticks`] may result in
-//!   unexpected behavior in extreme conditions.
+//! - Timers in [`tokio::time`] run on the monotonic clock, while slots are defined by the wall
+//!   clock. Mapping one to the other once at startup goes stale whenever the wall clock is
+//!   stepped (NTP, VM or laptop resume), and the node would then perform every duty late or
+//!   early by the size of the step until restarted. Sleeps are therefore capped at
+//!   `MAX_SLEEP` and never trusted to land exactly on a tick.
 //!
 //! - The tick duration is recomputed at every tick boundary so that fork transitions (e.g. from
 //!   pre-Gloas 12-tick slots to post-Gloas 16-tick slots) are handled correctly without any
 //!   accumulated error.
 //!
-//! - It is unclear how [`sleep_until`] behaves around leap seconds.
+//! - Leap seconds are whatever the wall clock reports; no special handling is attempted.
 //!
 //! # Possible alternatives
 //!
@@ -45,7 +46,7 @@
 //!
 //! [`tokio::time`]:  tokio::time
 //! [`Instant`]:      tokio::time::Instant
-//! [`sleep_until`]:  tokio::time::sleep_until
+//! [`sleep`]:        tokio::time::sleep
 //! [`try_unfold`]:   futures::stream::try_unfold
 //!
 //! [`clokwerk`]:      https://crates.io/crates/clokwerk
@@ -367,58 +368,120 @@ pub enum ClockError {
     RanOutOfSlots,
 }
 
+/// Longest single sleep while waiting for a tick.
+///
+/// The wall clock is read again after every sleep, so this bounds how late a tick can fire
+/// after the wall clock is stepped forward (by NTP, a VM resume, or an operator).
+const MAX_SLEEP: Duration = Duration::from_millis(100);
+
 pub fn ticks<P: Preset>(
     config: &Config,
     genesis_time_in_ms: u64,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<Tick>> + Send + '_>>> {
-    // We assume the `Instant` and `SystemTime` obtained here correspond to the same point in time.
-    // This is slightly inaccurate but the error will probably be negligible compared to clock
-    // differences between different nodes in the network.
-    let now_instant = tokio::time::Instant::now();
-    let now_system_time = SystemTime::now();
+    ticks_with_wall_clock::<P, _>(config, genesis_time_in_ms, || {
+        Ok(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?)
+    })
+}
 
-    let (next_tick, next_instant) = next_tick_with_instant::<P, _, _>(
-        config,
-        now_instant,
-        now_system_time,
-        genesis_time_in_ms,
-        false,
-    )?;
+/// Ticks scheduled against `wall_clock` (time since the Unix epoch).
+///
+/// Deadlines are not derived from a single `SystemTime`-to-`Instant` mapping taken at startup.
+/// Such a mapping goes stale whenever the wall clock is stepped, and every tick after that fires
+/// late or early by the size of the step, for the rest of the process's life. Instead, the wall
+/// clock is read before every sleep and the remaining time is recomputed from genesis:
+///
+/// - A backward step only makes the stream wait longer. A tick never fires before the wall clock
+///   reaches it.
+/// - A forward step is noticed within [`MAX_SLEEP`]. Ticks the step jumped over within the
+///   current slot are emitted back to back, so duties are late rather than lost. Once the stream
+///   is more than a slot behind, it resynchronizes to the current tick the way it does at
+///   startup, instead of replaying stale slots.
+fn ticks_with_wall_clock<P: Preset, W>(
+    config: &Config,
+    genesis_time_in_ms: u64,
+    wall_clock: W,
+) -> Result<Pin<Box<dyn Stream<Item = Result<Tick>> + Send + '_>>>
+where
+    W: Fn() -> Result<Duration> + Copy + Send + 'static,
+{
+    let unix_epoch_to_genesis = Duration::from_millis(genesis_time_in_ms);
+
+    let next_tick_at = move |unix_epoch_to_now: Duration| -> Result<Tick> {
+        // Only the tick is used; the instant is a placeholder.
+        let (next_tick, ()) = next_tick_with_instant::<P, _, _>(
+            config,
+            (),
+            WallClockTime(unix_epoch_to_now),
+            genesis_time_in_ms,
+            false,
+        )?;
+
+        Ok(next_tick)
+    };
+
+    let first_tick = next_tick_at(wall_clock()?)?;
 
     Ok(Box::pin(futures::stream::try_unfold(
-        (next_tick, next_instant),
-        move |(mut next_tick, mut deadline)| {
-            async move {
+        first_tick,
+        move |mut next_tick| async move {
+            loop {
+                // Wait until the wall clock reaches `next_tick`.
                 loop {
-                    tokio::time::sleep_until(deadline).await;
+                    let unix_epoch_to_now = wall_clock()?;
+                    let tick_time = unix_epoch_to_genesis
+                        .saturating_add(duration_from_genesis_at_tick::<P>(config, next_tick));
 
-                    let current_tick = next_tick;
-                    next_tick = current_tick.next::<P>(config)?;
+                    if unix_epoch_to_now >= tick_time {
+                        let lag = unix_epoch_to_now.saturating_sub(tick_time);
 
-                    // Advance by the gap between the two ticks' offsets from genesis rather
-                    // than by a rounded tick duration. Both ends are absolute, so the
-                    // deadlines cannot drift however long the stream runs -- adding a
-                    // rounded duration each time loses 8 ms per slot at Heze's 5 s slots.
-                    let advance = duration_from_genesis_at_tick::<P>(config, next_tick)
-                        .saturating_sub(duration_from_genesis_at_tick::<P>(config, current_tick));
+                        if lag > config.slot_duration_at_slot::<P>(next_tick.slot) {
+                            // Too far behind to catch up usefully. Start over from now.
+                            next_tick = next_tick_at(unix_epoch_to_now)?;
+                            continue;
+                        }
 
-                    deadline = deadline
-                        .checked_add(advance)
-                        .ok_or(ClockError::NextInstantOverflow)?;
-
-                    // Emit only ticks that the application currently uses.
-                    // From Heze, `AggregateSecond` triggers own inclusion lists.
-                    if current_tick.is_start_of_interval()
-                        || current_tick.is_end_of_interval()
-                        || (current_tick.kind == TickKind::AggregateSecond
-                            && config.phase_at_slot::<P>(current_tick.slot) >= Phase::Heze)
-                    {
-                        return Ok(Some((current_tick, (next_tick, deadline))));
+                        break;
                     }
+
+                    tokio::time::sleep(tick_time.saturating_sub(unix_epoch_to_now).min(MAX_SLEEP))
+                        .await;
+                }
+
+                let current_tick = next_tick;
+                next_tick = current_tick.next::<P>(config)?;
+
+                // Emit only ticks that the application currently uses.
+                // From Heze, `AggregateSecond` triggers own inclusion lists.
+                if current_tick.is_start_of_interval()
+                    || current_tick.is_end_of_interval()
+                    || (current_tick.kind == TickKind::AggregateSecond
+                        && config.phase_at_slot::<P>(current_tick.slot) >= Phase::Heze)
+                {
+                    return Ok(Some((current_tick, next_tick)));
                 }
             }
         },
     )))
+}
+
+/// A wall-clock reading for [`next_tick_with_instant`].
+#[derive(Clone, Copy)]
+struct WallClockTime(Duration);
+
+impl SystemTimeLike for WallClockTime {
+    type Error = core::convert::Infallible;
+
+    const UNIX_EPOCH: Self = Self(Duration::ZERO);
+
+    fn duration_since(self, earlier: Self) -> Result<Duration, Self::Error> {
+        Ok(self.0.saturating_sub(earlier.0))
+    }
+}
+
+impl InstantLike for () {
+    fn checked_add(self, _duration: Duration) -> Option<Self> {
+        Some(())
+    }
 }
 
 pub fn next_interval_with_remaining_time<P: Preset>(
@@ -552,12 +615,19 @@ fn tick_offset_in_slot<P: Preset>(config: &Config, slot: Slot, index: usize) -> 
 fn duration_from_genesis_at_tick<P: Preset>(config: &Config, tick: Tick) -> Duration {
     config
         .duration_from_genesis_at_slot::<P>(tick.slot)
-        .saturating_add(tick_offset_in_slot::<P>(config, tick.slot, tick.kind as usize))
+        .saturating_add(tick_offset_in_slot::<P>(
+            config,
+            tick.slot,
+            tick.kind as usize,
+        ))
 }
 
 #[cfg(test)]
 mod tests {
-    use core::ops::Add as _;
+    use core::{
+        ops::Add as _,
+        sync::atomic::{AtomicI64, Ordering},
+    };
 
     use futures::StreamExt as _;
     use futures::future::FutureExt as _;
@@ -635,7 +705,7 @@ mod tests {
         .expect("genesis_time_in_ms should fit in u64");
 
         let config = Config::mainnet();
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
         let mut next_tick = || ticks.next().now_or_never().flatten().transpose();
 
         assert_eq!(next_tick()?, None);
@@ -718,7 +788,7 @@ mod tests {
         )
         .expect("genesis_time_in_ms should fit in u64");
 
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
 
         assert_eq!(next_tick(&mut ticks)?, None);
 
@@ -807,7 +877,7 @@ mod tests {
         let config = Config::mainnet().start_and_stay_in(Phase::Gloas);
         // `tick_offset_in_slot::<Mainnet>(&config, GENESIS_SLOT, 1)`: 12 s over 16 ticks.
         let tick_duration = Duration::from_millis(750);
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
         let mut next_tick = || ticks.next().now_or_never().flatten().transpose();
 
         assert_eq!(next_tick()?, None);
@@ -905,7 +975,7 @@ mod tests {
         .expect("genesis_time_in_ms should fit in u64");
 
         let config = Config::mainnet();
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
         let mut next_tick = || ticks.next().now_or_never().flatten().transpose();
 
         assert_eq!(next_tick()?, None);
@@ -1314,7 +1384,11 @@ mod tests {
 
             let walked = config
                 .duration_from_genesis_at_slot::<Minimal>(slot)
-                .saturating_add(tick_offset_in_slot::<Minimal>(&config, slot, ticks_per_slot));
+                .saturating_add(tick_offset_in_slot::<Minimal>(
+                    &config,
+                    slot,
+                    ticks_per_slot,
+                ));
 
             assert_eq!(
                 walked,
@@ -1349,6 +1423,151 @@ mod tests {
                 tick = tick.next::<Minimal>(&config).expect("slots do not run out");
             }
         }
+    }
+
+    /// A wall clock that follows Tokio's (paused) clock, shifted by a step the test controls.
+    fn steppable_wall_clock() -> (
+        impl Fn() -> Result<Duration> + Copy + Send + 'static,
+        &'static AtomicI64,
+    ) {
+        let start_system_time = SystemTime::now();
+        let start_instant = tokio::time::Instant::now();
+        let step_in_ms: &'static AtomicI64 = Box::leak(Box::new(AtomicI64::new(0)));
+
+        let wall_clock = move || {
+            let unstepped = start_system_time
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .saturating_add(start_instant.elapsed());
+
+            let step = Duration::from_millis(step_in_ms.load(Ordering::SeqCst).unsigned_abs());
+
+            Ok(if step_in_ms.load(Ordering::SeqCst) >= 0 {
+                unstepped.saturating_add(step)
+            } else {
+                unstepped.saturating_sub(step)
+            })
+        };
+
+        (wall_clock, step_in_ms)
+    }
+
+    /// [`ticks`] with a wall clock driven by Tokio's paused clock.
+    ///
+    /// The real `SystemTime` does not advance with `tokio::time::advance`.
+    fn paused_ticks<P: Preset>(
+        config: &Config,
+        genesis_time_in_ms: u64,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<Tick>> + Send + '_>>> {
+        let (wall_clock, _) = steppable_wall_clock();
+        ticks_with_wall_clock::<P, _>(config, genesis_time_in_ms, wall_clock)
+    }
+
+    fn genesis_in_one_second() -> Result<u64> {
+        Ok(u64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_millis()
+                .saturating_add(1000),
+        )?)
+    }
+
+    // Regression test: a forward NTP step on a devnet host left every tick ~1.4 s late
+    // for the rest of the process's life, so Grandine proposed every block late.
+    #[tokio::test(start_paused = true)]
+    async fn ticks_follow_wall_clock_stepped_forward() -> Result<()> {
+        let config = Config::mainnet().start_and_stay_in(Phase::Gloas);
+        // Genesis first, so the wall clock cannot start before it.
+        let genesis_time_in_ms = genesis_in_one_second()?;
+        let (wall_clock, step_in_ms) = steppable_wall_clock();
+        let mut ticks =
+            ticks_with_wall_clock::<Mainnet, _>(&config, genesis_time_in_ms, wall_clock)?;
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            next_tick(&mut ticks)?,
+            Some(Tick::new(0, TickKind::Propose))
+        );
+
+        // The stream is now asleep waiting for `ProposeSecond` (0.75 s).
+        assert_eq!(next_tick(&mut ticks)?, None);
+
+        // `ProposeFourth` is due at 2.25 s. Step the wall clock by 2.3 s while it sleeps.
+        step_in_ms.store(2300, Ordering::SeqCst);
+
+        tokio::time::advance(MAX_SLEEP).await;
+        assert_eq!(
+            next_tick(&mut ticks)?,
+            Some(Tick::new(0, TickKind::ProposeFourth))
+        );
+        assert_eq!(next_tick(&mut ticks)?, None);
+
+        // `Attest` at 3 s is now 0.6 s away in monotonic time, not 0.75 + 1.5 s.
+        tokio::time::advance(Duration::from_millis(500)).await;
+        assert_eq!(next_tick(&mut ticks)?, None);
+        tokio::time::advance(MAX_SLEEP).await;
+        assert_eq!(next_tick(&mut ticks)?, Some(Tick::new(0, TickKind::Attest)));
+
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticks_do_not_fire_early_when_wall_clock_steps_backward() -> Result<()> {
+        let config = Config::mainnet().start_and_stay_in(Phase::Gloas);
+        // Genesis first, so the wall clock cannot start before it.
+        let genesis_time_in_ms = genesis_in_one_second()?;
+        let (wall_clock, step_in_ms) = steppable_wall_clock();
+        let mut ticks =
+            ticks_with_wall_clock::<Mainnet, _>(&config, genesis_time_in_ms, wall_clock)?;
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            next_tick(&mut ticks)?,
+            Some(Tick::new(0, TickKind::Propose))
+        );
+
+        step_in_ms.store(-2000, Ordering::SeqCst);
+
+        // 2.25 s of monotonic time puts the wall clock at only 0.25 s into the slot.
+        tokio::time::advance(Duration::from_millis(2250)).await;
+        assert_eq!(next_tick(&mut ticks)?, None);
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            next_tick(&mut ticks)?,
+            Some(Tick::new(0, TickKind::ProposeFourth))
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticks_resynchronize_instead_of_replaying_slots_after_large_step() -> Result<()> {
+        let config = Config::mainnet().start_and_stay_in(Phase::Gloas);
+        // Genesis first, so the wall clock cannot start before it.
+        let genesis_time_in_ms = genesis_in_one_second()?;
+        let (wall_clock, step_in_ms) = steppable_wall_clock();
+        let mut ticks =
+            ticks_with_wall_clock::<Mainnet, _>(&config, genesis_time_in_ms, wall_clock)?;
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            next_tick(&mut ticks)?,
+            Some(Tick::new(0, TickKind::Propose))
+        );
+
+        // 100 s is 4 s into slot 8, between `AttestSecond` (3.75 s) and `AttestThird` (4.5 s).
+        step_in_ms.store(100_000, Ordering::SeqCst);
+
+        tokio::time::advance(MAX_SLEEP).await;
+        assert_eq!(next_tick(&mut ticks)?, None);
+
+        tokio::time::advance(Duration::from_millis(1200)).await;
+        assert_eq!(
+            next_tick(&mut ticks)?,
+            Some(Tick::new(8, TickKind::AttestFourth))
+        );
+
+        Ok(())
     }
 
     fn next_tick<S>(stream: &mut S) -> Result<Option<Tick>>
