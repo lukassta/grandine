@@ -258,6 +258,7 @@ pub fn attestation_rewards<P: Preset>(
         BeaconState::Electra(state) => post_altair_rewards(config, phase, state),
         BeaconState::Fulu(state) => post_altair_rewards(config, phase, state),
         BeaconState::Gloas(state) => post_altair_rewards(config, phase, state),
+        BeaconState::Eip8321(state) => post_altair_rewards(config, phase, state),
     }
 }
 
@@ -460,6 +461,7 @@ mod spec_tests {
         ["consensus-spec-tests/tests/minimal/fulu/random/*/*/*"]        [fulu_minimal_random]        [Minimal] [Fulu];
         ["consensus-spec-tests/tests/minimal/gloas/finality/*/*/*"]     [gloas_minimal_finality]     [Minimal] [Gloas];
         ["consensus-spec-tests/tests/minimal/gloas/random/*/*/*"]       [gloas_minimal_random]       [Minimal] [Gloas];
+        ["consensus-spec-tests/tests/minimal/eip8321/finality/*/*/*"]   [eip8321_minimal_finality]   [Minimal] [Eip8321];
     )]
     #[test_resources(glob)]
     fn function_name(case: Case) {

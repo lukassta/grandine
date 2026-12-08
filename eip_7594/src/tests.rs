@@ -28,6 +28,8 @@ struct GetCustodyGroupsMeta {
     ["consensus-spec-tests/tests/minimal/fulu/networking/get_custody_groups/*/*"]   [fulu_get_custody_groups_minimal]   [Minimal]   [Fulu];
     ["consensus-spec-tests/tests/mainnet/gloas/networking/get_custody_groups/*/*"]  [gloas_get_custody_groups_mainnet]  [Mainnet]   [Gloas];
     ["consensus-spec-tests/tests/minimal/gloas/networking/get_custody_groups/*/*"]  [gloas_get_custody_groups_minimal]  [Minimal]   [Gloas];
+    ["consensus-spec-tests/tests/mainnet/eip8321/networking/get_custody_groups/*/*"] [eip8321_get_custody_groups_mainnet] [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/networking/get_custody_groups/*/*"] [eip8321_get_custody_groups_minimal] [Minimal] [Eip8321];
 )]
 #[test_resources(glob)]
 fn function_name(case: Case) {
@@ -63,6 +65,8 @@ struct ComputeColumnsForCustodyGroup {
     ["consensus-spec-tests/tests/minimal/fulu/networking/compute_columns_for_custody_group/*/*"]    [fulu_compute_columns_minimal]  [Minimal]  [Fulu];
     ["consensus-spec-tests/tests/mainnet/gloas/networking/compute_columns_for_custody_group/*/*"]   [gloas_compute_columns_mainnet] [Mainnet]  [Gloas];
     ["consensus-spec-tests/tests/minimal/gloas/networking/compute_columns_for_custody_group/*/*"]   [gloas_compute_columns_minimal] [Minimal]  [Gloas];
+    ["consensus-spec-tests/tests/mainnet/eip8321/networking/compute_columns_for_custody_group/*/*"]  [eip8321_compute_columns_mainnet] [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/networking/compute_columns_for_custody_group/*/*"]  [eip8321_compute_columns_minimal] [Minimal] [Eip8321];
 
 )]
 #[test_resources(glob)]

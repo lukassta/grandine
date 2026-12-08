@@ -65,7 +65,7 @@ use metrics::{
 };
 use operation_pools::{
     AttestationAggPool, BlobReconstructionPool, BlsToExecutionChangePool, Manager,
-    PayloadAttestationAggPool, SyncCommitteeAggPool,
+    PayloadAttestationAggPool, RandaoCommitmentRegistrationPool, SyncCommitteeAggPool,
 };
 use p2p::{
     BlockSyncService, BlockSyncServiceChannels, Channels, ListenAddr, Network, NetworkConfig,
@@ -73,6 +73,7 @@ use p2p::{
 };
 use prometheus_client::registry::Registry;
 use pubkey_cache::PubkeyCache;
+use randao_chain::HashChainStore;
 use reqwest::{Client, ClientBuilder, redirect::Policy};
 use scc::HashMap as SccHashMap;
 use signer::{
@@ -612,15 +613,23 @@ async fn build_local_node<P: Preset>(
         BlsToExecutionChangePool::new(
             controller.clone_arc(),
             event_channels.clone_arc(),
-            pool_to_p2p_tx,
+            pool_to_p2p_tx.clone(),
             metrics.clone(),
         );
+
+    let (randao_commitment_registration_pool, randao_commitment_registration_pool_service) =
+        RandaoCommitmentRegistrationPool::new(controller.clone_arc(), pool_to_p2p_tx);
+
+    // Shared between the validator, which registers commitments, and the block producer,
+    // which reveals from the chains.
+    let hash_chain_store = Arc::new(HashChainStore::new());
 
     let pool_manager = Manager::new(
         attestation_agg_pool.clone_arc(),
         blob_reconstruction_pool,
         bls_to_execution_change_pool.clone_arc(),
         payload_attestation_agg_pool.clone_arc(),
+        randao_commitment_registration_pool.clone_arc(),
         sync_committee_agg_pool.clone_arc(),
         fork_choice_to_pool_rx,
         reconstruction_delay,
@@ -635,6 +644,8 @@ async fn build_local_node<P: Preset>(
         execution_engine,
         attestation_agg_pool.clone_arc(),
         bls_to_execution_change_pool.clone_arc(),
+        randao_commitment_registration_pool.clone_arc(),
+        hash_chain_store.clone_arc(),
         sync_committee_agg_pool.clone_arc(),
         payload_attestation_agg_pool.clone_arc(),
         metrics.clone(),
@@ -689,6 +700,7 @@ async fn build_local_node<P: Preset>(
         dedicated_executor_normal_priority.clone_arc(),
         sync_committee_agg_pool.clone_arc(),
         bls_to_execution_change_pool.clone_arc(),
+        randao_commitment_registration_pool.clone_arc(),
         metrics.clone(),
         metrics_registry.as_mut(),
         data_dumper.clone_arc(),
@@ -801,6 +813,7 @@ async fn build_local_node<P: Preset>(
             result = spawn_fallible(run_http_api) => result,
             result = spawn_fallible(run_slasher) => result.map(from_never),
             result = spawn_fallible(bls_to_execution_change_pool_service.run()) => result,
+            result = spawn_fallible(randao_commitment_registration_pool_service.run()) => result,
             result = spawn_fallible(pool_manager.run()) => result,
             result = spawn_fallible(run_liveness_tracker) => result,
             result = spawn_fallible(subnet_service.run()) => result,
@@ -828,6 +841,8 @@ async fn build_local_node<P: Preset>(
         payload_attestation_agg_pool,
         event_channels,
         builder_api,
+        randao_commitment_registration_pool,
+        hash_chain_store,
     });
 
     Ok((chain, services))

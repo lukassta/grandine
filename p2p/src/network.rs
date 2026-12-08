@@ -44,7 +44,10 @@ use logging::{
     PEER_LOG_METRICS, debug_with_peers, error_with_peers, info_with_peers, trace_with_peers,
     warn_with_peers,
 };
-use operation_pools::{BlsToExecutionChangePool, Origin, PoolToP2pMessage, SyncCommitteeAggPool};
+use operation_pools::{
+    BlsToExecutionChangePool, Origin, PoolToP2pMessage, RandaoCommitmentRegistrationPool,
+    SyncCommitteeAggPool,
+};
 use prometheus_client::registry::Registry;
 use prometheus_metrics::Metrics;
 use ssz::ContiguousList;
@@ -60,6 +63,7 @@ use types::{
     },
     config::Config,
     deneb::containers::BlobIdentifier,
+    eip8321::containers::SignedRandaoCommitmentRegistration,
     fulu::{
         containers::{DataColumnIdentifier, DataColumnsByRootIdentifier},
         primitives::ColumnIndex,
@@ -133,6 +137,7 @@ pub struct Network<P: Preset, W: Wait> {
     dedicated_executor: Arc<DedicatedExecutor>,
     sync_committee_agg_pool: Arc<SyncCommitteeAggPool<P, W>>,
     bls_to_execution_change_pool: Arc<BlsToExecutionChangePool>,
+    randao_commitment_registration_pool: Arc<RandaoCommitmentRegistrationPool>,
     // TODO(Grandine Team): Is there a good reason to keep the `ForkContext` around?
     //                      The current fork can be determined from `Network.controller`
     //                      (or whatever replaces it). Fork digests can easily be computed from a
@@ -168,6 +173,7 @@ impl<P: Preset, W: Wait> Network<P, W> {
         dedicated_executor: Arc<DedicatedExecutor>,
         sync_committee_agg_pool: Arc<SyncCommitteeAggPool<P, W>>,
         bls_to_execution_change_pool: Arc<BlsToExecutionChangePool>,
+        randao_commitment_registration_pool: Arc<RandaoCommitmentRegistrationPool>,
         metrics: Option<Arc<Metrics>>,
         libp2p_registry: Option<&mut Registry>,
         data_dumper: Arc<DataDumper>,
@@ -292,6 +298,7 @@ impl<P: Preset, W: Wait> Network<P, W> {
             dedicated_executor,
             sync_committee_agg_pool,
             bls_to_execution_change_pool,
+            randao_commitment_registration_pool,
             fork_context,
             metrics,
             network_to_service_tx,
@@ -470,6 +477,9 @@ impl<P: Preset, W: Wait> Network<P, W> {
                         },
                         PoolToP2pMessage::PublishSignedBlsToExecutionChange(signed_bls_to_execution_change) => {
                             self.publish_signed_bls_to_execution_change(signed_bls_to_execution_change);
+                        },
+                        PoolToP2pMessage::PublishSignedRandaoCommitmentRegistration(registration) => {
+                            self.publish_signed_randao_commitment_registration(registration);
                         },
                     }
 
@@ -1076,6 +1086,15 @@ impl<P: Preset, W: Wait> Network<P, W> {
         self.publish(PubsubMessage::BlsToExecutionChange(
             signed_bls_to_execution_change,
         ));
+    }
+
+    fn publish_signed_randao_commitment_registration(
+        &self,
+        registration: Arc<SignedRandaoCommitmentRegistration>,
+    ) {
+        trace_with_peers!("publishing signed RANDAO commitment registration: {registration:?}");
+
+        self.publish(PubsubMessage::RandaoCommitmentRegistration(registration));
     }
 
     fn update_attestation_subnets(&self, subnet_actions: AttestationSubnetActions) {
@@ -2721,6 +2740,22 @@ impl<P: Preset, W: Wait> Network<P, W> {
                 self.bls_to_execution_change_pool
                     .notify_external_signed_bls_to_execution_change(
                         signed_bls_to_execution_change,
+                        Origin::Gossip(GossipId { source, message_id }),
+                    );
+            }
+            PubsubMessage::RandaoCommitmentRegistration(registration) => {
+                if let Some(metrics) = self.metrics.as_ref() {
+                    metrics.register_gossip_object(&["randao_commitment_registration"]);
+                }
+
+                trace_with_peers!(
+                    "received RANDAO commitment registration as gossip: \
+                    {registration:?} from {source}"
+                );
+
+                self.randao_commitment_registration_pool
+                    .notify_external_signed_randao_commitment_registration(
+                        registration,
                         Origin::Gossip(GossipId { source, message_id }),
                     );
             }

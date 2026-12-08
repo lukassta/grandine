@@ -5,6 +5,7 @@ use sha2::{
     Sha256,
     digest::{core_api::BlockSizeUser, generic_array::typenum::Unsigned as _},
 };
+use tiny_keccak::{Hasher as _, Keccak};
 
 #[rustfmt::skip]
 pub const ZERO_HASHES: [H256; 41] = [
@@ -282,6 +283,24 @@ pub fn hash_768(bytes: impl AsRef<[u8; 96]>) -> H256 {
         .output()
 }
 
+/// Keccak-256 (the pre-standard variant used by the execution layer, not SHA3-256) over the
+/// concatenation of `parts`.
+///
+/// EIP-8321 uses Keccak-256 for both the hash-chain RANDAO commitments and the mix accumulator.
+/// SSZ and the legacy BLS RANDAO path still use SHA-256.
+#[must_use]
+pub fn keccak256(parts: &[&[u8]]) -> H256 {
+    let mut hasher = Keccak::v256();
+    let mut output = H256::zero();
+
+    for part in parts {
+        hasher.update(part);
+    }
+
+    hasher.finalize(output.as_bytes_mut());
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use itertools::Itertools as _;
@@ -293,5 +312,27 @@ mod tests {
         for (lower, higher) in ZERO_HASHES.into_iter().tuple_windows() {
             assert_eq!(hash_256_256(lower, lower), higher);
         }
+    }
+
+    #[test]
+    fn keccak256_matches_known_digests_and_concatenates_parts() {
+        assert_eq!(
+            keccak256(&[]),
+            H256(hex!(
+                "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+            )),
+        );
+
+        assert_eq!(
+            keccak256(&[b"hello world"]),
+            H256(hex!(
+                "47173285a8d7341e5e972fc677286384f802f8ef42a5ec5f03bbfa254cb01fad"
+            )),
+        );
+
+        assert_eq!(
+            keccak256(&[b"hello", b" ", b"world"]),
+            keccak256(&[b"hello world"])
+        );
     }
 }

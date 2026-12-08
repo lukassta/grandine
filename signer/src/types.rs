@@ -18,6 +18,7 @@ use types::{
     deneb::containers::{
         BeaconBlock as DenebBeaconBlock, BlindedBeaconBlock as DenebBlindedBeaconBlock,
     },
+    eip8321::containers::{BeaconBlock as Eip8321BeaconBlock, RandaoCommitmentRegistration},
     electra::containers::{
         BeaconBlock as ElectraBeaconBlock, BlindedBeaconBlock as ElectraBlindedBeaconBlock,
     },
@@ -71,6 +72,7 @@ pub enum SigningMessage<'block, P: Preset> {
     ValidatorRegistration(ValidatorRegistrationV1),
     VoluntaryExit(VoluntaryExit),
     ProposerPreferences(ProposerPreferences),
+    RandaoCommitmentRegistration(RandaoCommitmentRegistration),
     BuilderRequestAuth(VersionedBuilderRequestAuth),
 }
 
@@ -162,6 +164,14 @@ impl<P: Preset> From<&Hc<GloasBeaconBlock<P>>> for SigningMessage<'_, P> {
     }
 }
 
+// Remote signers have no EIP-8321 block type. The header is all they sign, so reuse the Gloas variant.
+impl<P: Preset> From<&Hc<Eip8321BeaconBlock<P>>> for SigningMessage<'_, P> {
+    fn from(block: &Hc<Eip8321BeaconBlock<P>>) -> Self {
+        let block_header = block.to_header();
+        Self::BeaconBlock(SigningBlock::Gloas { block_header })
+    }
+}
+
 impl<'block, P: Preset> From<&'block CombinedBeaconBlock<P>> for SigningMessage<'block, P> {
     fn from(block: &'block CombinedBeaconBlock<P>) -> Self {
         match block {
@@ -173,6 +183,7 @@ impl<'block, P: Preset> From<&'block CombinedBeaconBlock<P>> for SigningMessage<
             CombinedBeaconBlock::Electra(block) => block.into(),
             CombinedBeaconBlock::Fulu(block) => block.into(),
             CombinedBeaconBlock::Gloas(block) => block.into(),
+            CombinedBeaconBlock::Eip8321(block) => block.into(),
         }
     }
 }

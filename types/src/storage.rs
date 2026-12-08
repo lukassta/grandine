@@ -43,6 +43,12 @@ use crate::{
         BeaconStatePatch as DenebBeaconStatePatch,
         BeaconStatePatchCursor as DenebBeaconStatePatchCursor,
     },
+    eip8321::storage::{
+        BeaconStateFrame as Eip8321BeaconStateFrame,
+        BeaconStateFrameCursor as Eip8321BeaconStateFrameCursor,
+        BeaconStatePatch as Eip8321BeaconStatePatch,
+        BeaconStatePatchCursor as Eip8321BeaconStatePatchCursor,
+    },
     electra::containers::{PendingConsolidation, PendingDeposit, PendingPartialWithdrawal},
     electra::storage::{
         BeaconStateFrame as ElectraBeaconStateFrame,
@@ -91,6 +97,7 @@ pub enum BeaconStateFrame<P: Preset> {
     Electra(ElectraBeaconStateFrame<P>),
     Fulu(FuluBeaconStateFrame<P>),
     Gloas(GloasBeaconStateFrame<P>),
+    Eip8321(Eip8321BeaconStateFrame<P>),
 }
 
 impl<P: Preset> BeaconStateFrame<P> {
@@ -139,6 +146,11 @@ impl<P: Preset> BeaconStateFrame<P> {
                 finalized_validators,
                 level,
             )),
+            BeaconState::Eip8321(state) => Self::Eip8321(Eip8321BeaconStateFrame::new(
+                state,
+                finalized_validators,
+                level,
+            )),
         }
     }
 
@@ -152,6 +164,7 @@ impl<P: Preset> BeaconStateFrame<P> {
             Self::Electra(frame) => frame.into_state(finalized_pubkeys)?.into(),
             Self::Fulu(frame) => frame.into_state(finalized_pubkeys)?.into(),
             Self::Gloas(frame) => frame.into_state(finalized_pubkeys)?.into(),
+            Self::Eip8321(frame) => frame.into_state(finalized_pubkeys)?.into(),
         };
 
         Ok(state)
@@ -168,6 +181,7 @@ impl<P: Preset> SszSize for BeaconStateFrame<P> {
         ElectraBeaconStateFrame::<P>::SIZE,
         FuluBeaconStateFrame::<P>::SIZE,
         GloasBeaconStateFrame::<P>::SIZE,
+        Eip8321BeaconStateFrame::<P>::SIZE,
     ]);
 }
 
@@ -185,6 +199,7 @@ impl<P: Preset> SszRead<Config> for BeaconStateFrame<P> {
             Phase::Electra => Self::Electra(SszRead::from_ssz(config, bytes)?),
             Phase::Fulu => Self::Fulu(SszRead::from_ssz(config, bytes)?),
             Phase::Gloas => Self::Gloas(SszRead::from_ssz(config, bytes)?),
+            Phase::Eip8321 => Self::Eip8321(SszRead::from_ssz(config, bytes)?),
         };
 
         Ok(frame)
@@ -202,6 +217,7 @@ impl<P: Preset> SszWrite for BeaconStateFrame<P> {
             Self::Electra(frame) => frame.write_variable(bytes),
             Self::Fulu(frame) => frame.write_variable(bytes),
             Self::Gloas(frame) => frame.write_variable(bytes),
+            Self::Eip8321(frame) => frame.write_variable(bytes),
         }
     }
 }
@@ -215,6 +231,7 @@ pub enum BeaconStateFrameCursor<'cursor, P: Preset> {
     Electra(ElectraBeaconStateFrameCursor<'cursor, P>),
     Fulu(FuluBeaconStateFrameCursor<'cursor, P>),
     Gloas(GloasBeaconStateFrameCursor<'cursor, P>),
+    Eip8321(Eip8321BeaconStateFrameCursor<'cursor, P>),
 }
 
 impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
@@ -230,6 +247,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Phase::Electra => Self::Electra(ElectraBeaconStateFrame::cursor(bytes)),
             Phase::Fulu => Self::Fulu(FuluBeaconStateFrame::cursor(bytes)),
             Phase::Gloas => Self::Gloas(GloasBeaconStateFrame::cursor(bytes)),
+            Phase::Eip8321 => Self::Eip8321(Eip8321BeaconStateFrame::cursor(bytes)),
         };
 
         Ok(cursor)
@@ -245,6 +263,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => frame.get_previous_justified_checkpoint()?.read(&())?,
             Self::Fulu(frame) => frame.get_previous_justified_checkpoint()?.read(&())?,
             Self::Gloas(frame) => frame.get_previous_justified_checkpoint()?.read(&())?,
+            Self::Eip8321(frame) => frame.get_previous_justified_checkpoint()?.read(&())?,
         };
 
         Ok(value)
@@ -260,6 +279,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => frame.get_current_justified_checkpoint()?.read(&())?,
             Self::Fulu(frame) => frame.get_current_justified_checkpoint()?.read(&())?,
             Self::Gloas(frame) => frame.get_current_justified_checkpoint()?.read(&())?,
+            Self::Eip8321(frame) => frame.get_current_justified_checkpoint()?.read(&())?,
         };
 
         Ok(value)
@@ -275,6 +295,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => frame.get_finalized_checkpoint()?.read(&())?,
             Self::Fulu(frame) => frame.get_finalized_checkpoint()?.read(&())?,
             Self::Gloas(frame) => frame.get_finalized_checkpoint()?.read(&())?,
+            Self::Eip8321(frame) => frame.get_finalized_checkpoint()?.read(&())?,
         };
 
         Ok(value)
@@ -302,6 +323,9 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Gloas(frame) => {
                 Arc::new(Hc::from(frame.get_current_sync_committee()?.read(&())?))
             }
+            Self::Eip8321(frame) => {
+                Arc::new(Hc::from(frame.get_current_sync_committee()?.read(&())?))
+            }
         };
 
         Ok(Some(value))
@@ -319,6 +343,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => Arc::new(Hc::from(frame.get_next_sync_committee()?.read(&())?)),
             Self::Fulu(frame) => Arc::new(Hc::from(frame.get_next_sync_committee()?.read(&())?)),
             Self::Gloas(frame) => Arc::new(Hc::from(frame.get_next_sync_committee()?.read(&())?)),
+            Self::Eip8321(frame) => Arc::new(Hc::from(frame.get_next_sync_committee()?.read(&())?)),
         };
 
         Ok(Some(value))
@@ -334,6 +359,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             | Self::Electra(_) => return Ok(None),
             Self::Fulu(frame) => frame.get_proposer_lookahead()?.into_inner(),
             Self::Gloas(frame) => frame.get_proposer_lookahead()?.into_inner(),
+            Self::Eip8321(frame) => frame.get_proposer_lookahead()?.into_inner(),
         };
 
         Ok(Some(value))
@@ -349,6 +375,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(frame) => frame.get_ptc_window()?.into_inner(),
+            Self::Eip8321(frame) => frame.get_ptc_window()?.into_inner(),
         };
 
         Ok(Some(value))
@@ -364,6 +391,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(frame) => frame.get_builders()?.into_inner(),
+            Self::Eip8321(frame) => frame.get_builders()?.into_inner(),
         };
 
         Ok(Some(value))
@@ -379,6 +407,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(frame) => frame.get_builder_pending_payments()?.into_inner(),
+            Self::Eip8321(frame) => frame.get_builder_pending_payments()?.into_inner(),
         };
 
         Ok(Some(value))
@@ -396,6 +425,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(frame) => frame.get_builder_pending_withdrawals()?.into_inner(),
+            Self::Eip8321(frame) => frame.get_builder_pending_withdrawals()?.into_inner(),
         };
 
         Ok(Some(value))
@@ -411,6 +441,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => frame.get_randao_mixes()?,
             Self::Fulu(frame) => frame.get_randao_mixes()?,
             Self::Gloas(frame) => frame.get_randao_mixes()?,
+            Self::Eip8321(frame) => frame.get_randao_mixes()?,
         };
 
         Ok(value)
@@ -461,6 +492,12 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
                 .into_iter()
                 .collect(),
             Self::Gloas(frame) => frame
+                .get_validators()?
+                .get_partial_validators()?
+                .into_inner()
+                .into_iter()
+                .collect(),
+            Self::Eip8321(frame) => frame
                 .get_validators()?
                 .get_partial_validators()?
                 .into_inner()
@@ -521,6 +558,12 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
                 .into_inner()
                 .into_iter()
                 .collect(),
+            Self::Eip8321(frame) => frame
+                .get_validators()?
+                .get_effective_balances()?
+                .into_inner()
+                .into_iter()
+                .collect(),
         };
 
         Ok(value)
@@ -536,6 +579,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => Box::new(frame.get_balances()?.into_inner()),
             Self::Fulu(frame) => Box::new(frame.get_balances()?.into_inner()),
             Self::Gloas(frame) => Box::new(frame.get_balances()?.into_inner()),
+            Self::Eip8321(frame) => Box::new(frame.get_balances()?.into_inner()),
         };
 
         Ok(value)
@@ -559,6 +603,9 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             }
             Self::Fulu(frame) => Box::new(frame.get_previous_epoch_participation()?.into_inner()),
             Self::Gloas(frame) => Box::new(frame.get_previous_epoch_participation()?.into_inner()),
+            Self::Eip8321(frame) => {
+                Box::new(frame.get_previous_epoch_participation()?.into_inner())
+            }
         };
 
         Ok(Some(value))
@@ -576,6 +623,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => Box::new(frame.get_pending_deposits()?.into_inner()),
             Self::Fulu(frame) => Box::new(frame.get_pending_deposits()?.into_inner()),
             Self::Gloas(frame) => Box::new(frame.get_pending_deposits()?.into_inner()),
+            Self::Eip8321(frame) => Box::new(frame.get_pending_deposits()?.into_inner()),
         };
 
         Ok(Some(value))
@@ -593,6 +641,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => Box::new(frame.get_pending_partial_withdrawals()?.into_inner()),
             Self::Fulu(frame) => Box::new(frame.get_pending_partial_withdrawals()?.into_inner()),
             Self::Gloas(frame) => Box::new(frame.get_pending_partial_withdrawals()?.into_inner()),
+            Self::Eip8321(frame) => Box::new(frame.get_pending_partial_withdrawals()?.into_inner()),
         };
 
         Ok(Some(value))
@@ -610,6 +659,7 @@ impl<'cursor, P: Preset> BeaconStateFrameCursor<'cursor, P> {
             Self::Electra(frame) => Box::new(frame.get_pending_consolidations()?.into_inner()),
             Self::Fulu(frame) => Box::new(frame.get_pending_consolidations()?.into_inner()),
             Self::Gloas(frame) => Box::new(frame.get_pending_consolidations()?.into_inner()),
+            Self::Eip8321(frame) => Box::new(frame.get_pending_consolidations()?.into_inner()),
         };
 
         Ok(Some(value))
@@ -674,11 +724,6 @@ impl<P: Preset, C> SszRead<C> for BeaconStatePatchInternal<P> {
 }
 
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "patches are short-lived objects, built and consumed one at a time, so the enum \
-              variant difference gap is not worth an allocation"
-)]
 enum BeaconStatePatchV1<P: Preset> {
     Phase0(Phase0BeaconStatePatch<P>),
     Altair(AltairBeaconStatePatch<P>),
@@ -688,6 +733,7 @@ enum BeaconStatePatchV1<P: Preset> {
     Electra(ElectraBeaconStatePatch<P>),
     Fulu(FuluBeaconStatePatch<P>),
     Gloas(GloasBeaconStatePatch<P>),
+    Eip8321(Eip8321BeaconStatePatch<P>),
 }
 
 impl<P: Preset> SszSize for BeaconStatePatchV1<P> {
@@ -729,6 +775,10 @@ impl<P: Preset> SszWrite for BeaconStatePatchV1<P> {
                 bytes.push(8);
                 patch.write_variable(bytes)
             }
+            Self::Eip8321(patch) => {
+                bytes.push(9);
+                patch.write_variable(bytes)
+            }
         }
     }
 }
@@ -748,6 +798,7 @@ impl<P: Preset, C> SszRead<C> for BeaconStatePatchV1<P> {
             6 => SszRead::from_ssz(context, payload).map(Self::Electra),
             7 => SszRead::from_ssz(context, payload).map(Self::Fulu),
             8 => SszRead::from_ssz(context, payload).map(Self::Gloas),
+            9 => SszRead::from_ssz(context, payload).map(Self::Eip8321),
             _ => Err(ReadError::Custom {
                 message: "unsupported beacon state patch selector",
             }),
@@ -786,6 +837,9 @@ impl<P: Preset> Patch<Arc<BeaconState<P>>> for BeaconStatePatchV1<P> {
             (BeaconState::Gloas(base), BeaconState::Gloas(changed)) => {
                 Patch::diff(config, base.as_ref(), changed.as_ref()).map(Self::Gloas)
             }
+            (BeaconState::Eip8321(base), BeaconState::Eip8321(changed)) => {
+                Patch::diff(config, base.as_ref(), changed.as_ref()).map(Self::Eip8321)
+            }
             (_, _) => Err(PatchError::CrossPhaseDiff),
         }
     }
@@ -802,6 +856,7 @@ impl<P: Preset> Patch<Arc<BeaconState<P>>> for BeaconStatePatchV1<P> {
             (Self::Electra(patch), BeaconState::Electra(base)) => patch.apply(reset_cache(base)),
             (Self::Fulu(patch), BeaconState::Fulu(base)) => patch.apply(reset_cache(base)),
             (Self::Gloas(patch), BeaconState::Gloas(base)) => patch.apply(reset_cache(base)),
+            (Self::Eip8321(patch), BeaconState::Eip8321(base)) => patch.apply(reset_cache(base)),
             // Nothing is being diffed here: a stored patch is being applied to a base of another
             // phase, which means the chain it was read from is inconsistent.
             (_, _) => Err(PatchError::PatchPhaseMismatch),
@@ -826,6 +881,7 @@ pub enum BeaconStatePatchCursor<'cursor, P: Preset> {
     Electra(ElectraBeaconStatePatchCursor<'cursor, P>),
     Fulu(FuluBeaconStatePatchCursor<'cursor, P>),
     Gloas(GloasBeaconStatePatchCursor<'cursor, P>),
+    Eip8321(Eip8321BeaconStatePatchCursor<'cursor, P>),
 }
 
 impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
@@ -849,6 +905,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             6 => patch.try_into().map(Self::Electra),
             7 => patch.try_into().map(Self::Fulu),
             8 => patch.try_into().map(Self::Gloas),
+            9 => patch.try_into().map(Self::Eip8321),
             _ => Err(ReadError::Custom {
                 message: "unsupported beacon state patch selector",
             }),
@@ -865,6 +922,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_previous_justified_checkpoint()?,
             Self::Fulu(patch) => patch.get_previous_justified_checkpoint()?,
             Self::Gloas(patch) => patch.get_previous_justified_checkpoint()?,
+            Self::Eip8321(patch) => patch.get_previous_justified_checkpoint()?,
         };
 
         Ok(value)
@@ -880,6 +938,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_current_justified_checkpoint()?,
             Self::Fulu(patch) => patch.get_current_justified_checkpoint()?,
             Self::Gloas(patch) => patch.get_current_justified_checkpoint()?,
+            Self::Eip8321(patch) => patch.get_current_justified_checkpoint()?,
         };
 
         Ok(value)
@@ -895,6 +954,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_finalized_checkpoint()?,
             Self::Fulu(patch) => patch.get_finalized_checkpoint()?,
             Self::Gloas(patch) => patch.get_finalized_checkpoint()?,
+            Self::Eip8321(patch) => patch.get_finalized_checkpoint()?,
         };
 
         Ok(value)
@@ -913,6 +973,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_current_sync_committee()?,
             Self::Fulu(patch) => patch.get_current_sync_committee()?,
             Self::Gloas(patch) => patch.get_current_sync_committee()?,
+            Self::Eip8321(patch) => patch.get_current_sync_committee()?,
         };
 
         Ok(Some(value))
@@ -931,6 +992,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_next_sync_committee()?,
             Self::Fulu(patch) => patch.get_next_sync_committee()?,
             Self::Gloas(patch) => patch.get_next_sync_committee()?,
+            Self::Eip8321(patch) => patch.get_next_sync_committee()?,
         };
 
         Ok(Some(value))
@@ -948,6 +1010,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             | Self::Electra(_) => return Ok(None),
             Self::Fulu(patch) => patch.get_proposer_lookahead()?,
             Self::Gloas(patch) => patch.get_proposer_lookahead()?,
+            Self::Eip8321(patch) => patch.get_proposer_lookahead()?,
         };
 
         Ok(Some(value))
@@ -963,6 +1026,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(patch) => patch.get_ptc_window()?,
+            Self::Eip8321(patch) => patch.get_ptc_window()?,
         };
 
         Ok(Some(value))
@@ -978,6 +1042,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(patch) => patch.get_builders()?,
+            Self::Eip8321(patch) => patch.get_builders()?,
         };
 
         Ok(Some(value))
@@ -995,6 +1060,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(patch) => patch.get_builder_pending_payments()?,
+            Self::Eip8321(patch) => patch.get_builder_pending_payments()?,
         };
 
         Ok(Some(value))
@@ -1012,6 +1078,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             | Self::Electra(_)
             | Self::Fulu(_) => return Ok(None),
             Self::Gloas(patch) => patch.get_builder_pending_withdrawals()?,
+            Self::Eip8321(patch) => patch.get_builder_pending_withdrawals()?,
         };
 
         Ok(Some(value))
@@ -1027,6 +1094,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_randao_mixes()?,
             Self::Fulu(patch) => patch.get_randao_mixes()?,
             Self::Gloas(patch) => patch.get_randao_mixes()?,
+            Self::Eip8321(patch) => patch.get_randao_mixes()?,
         };
 
         Ok(value)
@@ -1042,6 +1110,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_validators()?,
             Self::Fulu(patch) => patch.get_validators()?,
             Self::Gloas(patch) => patch.get_validators()?,
+            Self::Eip8321(patch) => patch.get_validators()?,
         };
 
         Ok(value)
@@ -1057,6 +1126,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_balances()?,
             Self::Fulu(patch) => patch.get_balances()?,
             Self::Gloas(patch) => patch.get_balances()?,
+            Self::Eip8321(patch) => patch.get_balances()?,
         };
 
         Ok(value)
@@ -1074,6 +1144,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_previous_epoch_participation()?,
             Self::Fulu(patch) => patch.get_previous_epoch_participation()?,
             Self::Gloas(patch) => patch.get_previous_epoch_participation()?,
+            Self::Eip8321(patch) => patch.get_previous_epoch_participation()?,
         };
 
         Ok(Some(value))
@@ -1091,6 +1162,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_pending_deposits()?,
             Self::Fulu(patch) => patch.get_pending_deposits()?,
             Self::Gloas(patch) => patch.get_pending_deposits()?,
+            Self::Eip8321(patch) => patch.get_pending_deposits()?,
         };
 
         Ok(Some(value))
@@ -1108,6 +1180,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_pending_partial_withdrawals()?,
             Self::Fulu(patch) => patch.get_pending_partial_withdrawals()?,
             Self::Gloas(patch) => patch.get_pending_partial_withdrawals()?,
+            Self::Eip8321(patch) => patch.get_pending_partial_withdrawals()?,
         };
 
         Ok(Some(value))
@@ -1125,6 +1198,7 @@ impl<'cursor, P: Preset> BeaconStatePatchCursor<'cursor, P> {
             Self::Electra(patch) => patch.get_pending_consolidations()?,
             Self::Fulu(patch) => patch.get_pending_consolidations()?,
             Self::Gloas(patch) => patch.get_pending_consolidations()?,
+            Self::Eip8321(patch) => patch.get_pending_consolidations()?,
         };
 
         Ok(Some(value))
@@ -1143,6 +1217,7 @@ mod tests {
         capella::beacon_state::BeaconState as CapellaBeaconState,
         config::Config,
         deneb::beacon_state::BeaconState as DenebBeaconState,
+        eip8321::beacon_state::BeaconState as Eip8321BeaconState,
         electra::beacon_state::BeaconState as ElectraBeaconState,
         fulu::beacon_state::BeaconState as FuluBeaconState,
         gloas::beacon_state::BeaconState as GloasBeaconState,
@@ -1214,6 +1289,13 @@ mod tests {
         pair!("gloas", Gloas, GloasBeaconState<Minimal>, |state| {
             state.latest_block_hash = H256::repeat_byte(3);
             state.next_withdrawal_builder_index = 5;
+        });
+        pair!("eip8321", Eip8321, Eip8321BeaconState<Minimal>, |state| {
+            state.latest_block_hash = H256::repeat_byte(3);
+            state
+                .randao_commitments
+                .push(H256::repeat_byte(4))
+                .expect("list is not full");
         });
 
         pairs
@@ -1348,6 +1430,7 @@ mod tests {
                 [1, 6],
                 [1, 7],
                 [1, 8],
+                [1, 9],
             ],
         );
     }
@@ -1368,8 +1451,8 @@ mod tests {
         BeaconStatePatch::<Minimal>::from_ssz(&config, [1, 0])
             .expect_err("0 is not a known phase selector");
 
-        BeaconStatePatch::<Minimal>::from_ssz(&config, [1, 9])
-            .expect_err("9 is not a known phase selector");
+        BeaconStatePatch::<Minimal>::from_ssz(&config, [1, 10])
+            .expect_err("10 is not a known phase selector");
     }
 
     #[test]
@@ -1419,6 +1502,11 @@ mod tests {
                     ),
                     BeaconStateFrameCursor::Gloas(frame) => (
                         Phase::Gloas,
+                        frame.get_slot()?,
+                        frame.get_latest_block_header()?.get_body_root()?,
+                    ),
+                    BeaconStateFrameCursor::Eip8321(frame) => (
+                        Phase::Eip8321,
                         frame.get_slot()?,
                         frame.get_latest_block_header()?.get_body_root()?,
                     ),
@@ -1484,6 +1572,11 @@ mod tests {
                 ),
                 BeaconStatePatchCursor::Gloas(patch) => (
                     Phase::Gloas,
+                    patch.get_slot()?.to_ssz()?,
+                    patch.get_latest_block_header()?.to_ssz()?,
+                ),
+                BeaconStatePatchCursor::Eip8321(patch) => (
+                    Phase::Eip8321,
                     patch.get_slot()?.to_ssz()?,
                     patch.get_latest_block_header()?.to_ssz()?,
                 ),

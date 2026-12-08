@@ -52,7 +52,7 @@ use crate::{
         containers::{
             Attestation, AttesterSlashing, Deposit, ProposerSlashing, SignedVoluntaryExit,
         },
-        primitives::{Gwei, H256, ValidatorIndex},
+        primitives::{Epoch, Gwei, H256, ValidatorIndex},
     },
 };
 
@@ -354,6 +354,10 @@ pub trait Preset: Copy + Eq + Ord + Hash + Default + Debug + Send + Sync + 'stat
     const MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE: u64 = 16_829;
     const MAX_ATTESTER_SLASHING_SIZE: u64 = 2_097_616;
     const MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE: u64 = 196_932;
+
+    // EIP-8321
+    const COMMITMENT_REGISTRATION_DELAY: Epoch = 3;
+    const MAX_RANDAO_COMMITMENT_REGISTRATIONS: u64 = 1 << 7;
 
     /// Returns the default configuration associated with a preset.
     ///
@@ -772,6 +776,15 @@ impl PresetName {
             Self::Mainnet => GloasPreset::new::<Mainnet>(),
             Self::Minimal => GloasPreset::new::<Minimal>(),
             Self::Medalla => GloasPreset::new::<Medalla>(),
+        }
+    }
+
+    #[must_use]
+    pub const fn eip8321_preset(self) -> Eip8321Preset {
+        match self {
+            Self::Mainnet => Eip8321Preset::new::<Mainnet>(),
+            Self::Minimal => Eip8321Preset::new::<Minimal>(),
+            Self::Medalla => Eip8321Preset::new::<Medalla>(),
         }
     }
 
@@ -1196,6 +1209,25 @@ impl GloasPreset {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "SCREAMING_SNAKE_CASE")]
+pub struct Eip8321Preset {
+    #[serde(with = "serde_utils::string_or_native")]
+    commitment_registration_delay: Epoch,
+    #[serde(with = "serde_utils::string_or_native")]
+    max_randao_commitment_registrations: u64,
+}
+
+impl Eip8321Preset {
+    #[must_use]
+    pub const fn new<P: Preset>() -> Self {
+        Self {
+            commitment_registration_delay: P::COMMITMENT_REGISTRATION_DELAY,
+            max_randao_commitment_registrations: P::MAX_RANDAO_COMMITMENT_REGISTRATIONS,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::ops::Deref;
@@ -1252,6 +1284,7 @@ mod tests {
                 &preset_name.electra_preset(),
                 &preset_name.fulu_preset(),
                 &preset_name.gloas_preset(),
+                &preset_name.eip8321_preset(),
             ];
         }
     }

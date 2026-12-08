@@ -90,6 +90,7 @@ pub enum Phase {
     Electra,
     Fulu,
     Gloas,
+    Eip8321,
 }
 
 impl Phase {
@@ -1445,6 +1446,7 @@ mod tests {
             Phase::Electra,
             Phase::Fulu,
             Phase::Gloas,
+            Phase::Eip8321,
         ];
 
         assert_eq!(expected_order.len(), Phase::CARDINALITY);

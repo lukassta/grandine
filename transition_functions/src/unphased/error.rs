@@ -111,6 +111,12 @@ pub enum Error<P: Preset> {
         computed: UnixSeconds,
         in_block: UnixSeconds,
     },
+    #[error("hash chain reveal ({reveal:?}) does not hash to commitment ({commitment:?})")]
+    HashChainRevealMismatch { reveal: H256, commitment: H256 },
+    #[error("hash chain reveal ({reveal:?}) is set but proposer {index} has no commitment")]
+    HashChainRevealWithoutCommitment { index: ValidatorIndex, reveal: H256 },
+    #[error("hash chain reveal is zero")]
+    HashChainRevealZero,
     #[error("no attesters slashed")]
     NoAttestersSlashed,
     #[error("non zero bid value for self-build block")]
@@ -156,6 +162,14 @@ pub enum Error<P: Preset> {
     },
     #[error("slots in proposer slashing do not match ({slot_1} != {slot_2})")]
     ProposerSlashingSlotMismatch { slot_1: Slot, slot_2: Slot },
+    #[error("validator {index} already has a pending RANDAO commitment")]
+    RandaoCommitmentAlreadyPending { index: ValidatorIndex },
+    #[error("validator {index} already has a RANDAO commitment")]
+    RandaoCommitmentAlreadyRegistered { index: ValidatorIndex },
+    #[error("RANDAO commitment registration for validator {index} has an unset commitment")]
+    RandaoCommitmentUnset { index: ValidatorIndex },
+    #[error("RANDAO reveal must be the point at infinity when a hash chain reveal is used")]
+    RandaoRevealNotInfinity,
     #[error("block slot ({block_slot}) does not match state slot ({state_slot})")]
     SlotMismatch { state_slot: Slot, block_slot: Slot },
     #[error("target slot ({target}) is not later than current slot ({current})")]

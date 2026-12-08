@@ -25,6 +25,10 @@ use types::{
     },
     config::Config,
     deneb::containers::BeaconBlock as DenebBeaconBlock,
+    eip8321::{
+        consts::DOMAIN_RANDAO_COMMITMENT_REGISTRATION,
+        containers::{BeaconBlock as Eip8321BeaconBlock, RandaoCommitmentRegistration},
+    },
     electra::containers::{
         AggregateAndProof as ElectraAggregateAndProof, BeaconBlock as ElectraBeaconBlock,
     },
@@ -376,6 +380,15 @@ impl<P: Preset> SignForSingleFork<P> for GloasBeaconBlock<P> {
     }
 }
 
+impl<P: Preset> SignForSingleFork<P> for Eip8321BeaconBlock<P> {
+    const DOMAIN_TYPE: DomainType = DOMAIN_BEACON_PROPOSER;
+    const SIGNATURE_KIND: SignatureKind = SignatureKind::Block;
+
+    fn epoch(&self) -> Epoch {
+        misc::compute_epoch_at_slot::<P>(self.slot)
+    }
+}
+
 impl<P: Preset> SignForSingleFork<P> for CombinedBeaconBlock<P> {
     const DOMAIN_TYPE: DomainType = DOMAIN_BEACON_PROPOSER;
     const SIGNATURE_KIND: SignatureKind = SignatureKind::Block;
@@ -481,6 +494,7 @@ impl<P: Preset> SignForSingleFork<P> for VoluntaryExit {
             || current_fork_version == config.electra_fork_version
             || current_fork_version == config.fulu_fork_version
             || current_fork_version == config.gloas_fork_version
+            || current_fork_version == config.eip8321_fork_version
         {
             let fork_version = Some(config.capella_fork_version);
             let genesis_validators_root = Some(fork_info.genesis_validators_root);
@@ -557,6 +571,15 @@ impl<P: Preset> SignForSingleFork<P> for ProposerPreferences {
 impl SignForAllForks for BuilderDepositMessage {
     const DOMAIN_TYPE: DomainType = DOMAIN_BUILDER_DEPOSIT;
     const SIGNATURE_KIND: SignatureKind = SignatureKind::BuilderDeposit;
+}
+
+// <https://github.com/lukassta/consensus-specs/blob/eip8321-gloas-keccak/specs/_features/eip8321/beacon-chain.md#new-process_randao_commitment_registration>
+//
+// The domain is bound to the genesis fork version and `genesis_validators_root` only, so a
+// registration stays valid across forks.
+impl<P: Preset> SignForAllForksWithGenesis<P> for RandaoCommitmentRegistration {
+    const DOMAIN_TYPE: DomainType = DOMAIN_RANDAO_COMMITMENT_REGISTRATION;
+    const SIGNATURE_KIND: SignatureKind = SignatureKind::RandaoCommitmentRegistration;
 }
 
 #[cfg(test)]

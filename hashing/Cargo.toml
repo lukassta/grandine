@@ -11,6 +11,7 @@ ethereum-types = { workspace = true }
 generic-array = { workspace = true }
 hex-literal = { workspace = true }
 sha2 = { workspace = true }
+tiny-keccak = { workspace = true }
 
 [dev-dependencies]
 itertools = { workspace = true }

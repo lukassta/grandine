@@ -1,6 +1,6 @@
 //! <https://github.com/ethereum/consensus-specs/blob/b2f42bf4d79432ee21e2f2b3912ff4bbf7898ada/specs/phase0/validator.md>
 
-use core::time::Duration;
+use core::{num::NonZeroU64, time::Duration};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -43,7 +43,7 @@ use futures::{
 };
 use helper_functions::{
     accessors, misc,
-    signing::{RandaoEpoch, SignForAllForks, SignForSingleFork},
+    signing::{RandaoEpoch, SignForAllForks, SignForAllForksWithGenesis as _, SignForSingleFork},
 };
 use itertools::Itertools as _;
 use keymanager::ProposerConfigs;
@@ -53,6 +53,7 @@ use once_cell::sync::OnceCell;
 use operation_pools::{AttestationKey, Origin, PoolAdditionOutcome, SyncCommitteeAggPool};
 use p2p::{P2pToValidator, ToSubnetService, ValidatorToP2p};
 use prometheus_metrics::Metrics;
+use randao_chain::HASH_CHAIN_LENGTH;
 use signer::{Signer, SigningMessage, SigningTriple, Snapshot};
 use slasher::{SlasherToValidator, ValidatorToSlasher};
 use slashing_protection::SlashingProtector;
@@ -72,6 +73,7 @@ use types::{
         AggregateAndProof, Attestation, AttesterSlashing, BeaconState, SignedAggregateAndProof,
     },
     config::Config,
+    eip8321::containers::{RandaoCommitmentRegistration, SignedRandaoCommitmentRegistration},
     electra::containers::{
         AggregateAndProof as ElectraAggregateAndProof,
         SignedAggregateAndProof as ElectraSignedAggregateAndProof, SingleAttestation,
@@ -85,7 +87,7 @@ use types::{
             SignedExecutionPayloadEnvelope, SignedProposerPreferences,
         },
     },
-    nonstandard::{CustodyMode, OwnAttestation, PayloadStatus, Phase},
+    nonstandard::{CustodyMode, ForkInfo, OwnAttestation, PayloadStatus, Phase},
     phase0::{
         consts::GENESIS_SLOT,
         containers::{
@@ -228,6 +230,7 @@ pub struct Validator<P: Preset, W: Wait> {
     internal_tx: UnboundedSender<InternalMessage>,
     internal_rx: UnboundedReceiver<InternalMessage>,
     last_cgc_update_epoch: Option<Epoch>,
+    last_randao_registration_epoch: Option<Epoch>,
     dedicated_executor_normal_priority: Arc<DedicatedExecutor>,
     dedicated_executor_low_priority: Arc<DedicatedExecutor>,
     /// Marked once a node accepts, so a failed publish is retried at the next check.
@@ -312,6 +315,7 @@ impl<P: Preset, W: Wait + Sync> Validator<P, W> {
             internal_rx,
             internal_tx,
             last_cgc_update_epoch: None,
+            last_randao_registration_epoch: None,
             dedicated_executor_normal_priority,
             dedicated_executor_low_priority,
             published_proposer_preferences: Arc::default(),
@@ -1090,6 +1094,15 @@ impl<P: Preset, W: Wait + Sync> Validator<P, W> {
         {
             self.publish_proposer_preferences(&beacon_nodes).await;
             self.submit_builder_preferences(&beacon_nodes).await;
+        }
+
+        // A registration is only valid against a state that has already upgraded.
+        if self.last_randao_registration_epoch != Some(current_epoch)
+            && let Some(beacon_state) = beacon_nodes.state()
+            && matches!(beacon_state.as_ref(), BeaconState::Eip8321(_))
+        {
+            self.register_randao_commitments(beacon_state, beacon_nodes.head().fork_info);
+            self.last_randao_registration_epoch = Some(current_epoch);
         }
 
         match kind {
@@ -3795,6 +3808,128 @@ impl<P: Preset, W: Wait + Sync> Validator<P, W> {
                     .iter()
                     .map(|(validator_index, _, _, auth)| (auth.slot, *validator_index)),
             );
+        });
+    }
+
+    /// Register a hash-chain RANDAO commitment for each own validator that has none.
+    ///
+    /// EIP-8321 registration is optional and one-shot: until a commitment is registered
+    /// the validator keeps using the BLS reveal, and once registered it can never change.
+    /// Validators that already have a commitment, or a pending one, are skipped, and chains
+    /// are generated idempotently so a registration in flight is never stranded.
+    ///
+    /// Only the built-in beacon node can reveal from the chains when it proposes, so with
+    /// remote beacon nodes validators are never registered and keep the BLS reveal.
+    #[instrument(level = "debug", skip_all)]
+    fn register_randao_commitments(&self, beacon_state: &Arc<BeaconState<P>>, fork_info: ForkInfo) {
+        let Some(local) = self.chain_source.local() else {
+            return;
+        };
+
+        let BeaconState::Eip8321(state) = beacon_state.as_ref() else {
+            return;
+        };
+
+        let signer_snapshot = self.signer.load().clone_arc();
+
+        if signer_snapshot.no_keys() {
+            return;
+        }
+
+        let Some(length) = NonZeroU64::new(HASH_CHAIN_LENGTH) else {
+            return;
+        };
+
+        let candidates = signer_snapshot
+            .keys()
+            .filter_map(|pubkey| {
+                let validator_index = accessors::index_of_public_key(state, pubkey)?;
+
+                // Already registered: the commitment is permanent.
+                if !ssz::SszList::get(&state.randao_commitments, validator_index)
+                    .ok()?
+                    .is_zero()
+                {
+                    return None;
+                }
+
+                // Already queued; registering again would be rejected.
+                if state
+                    .pending_randao_commitments
+                    .into_iter()
+                    .any(|pending| pending.validator_index == validator_index)
+                {
+                    return None;
+                }
+
+                let commitment = local
+                    .hash_chain_store
+                    .ensure_chain(validator_index, length)
+                    .map_err(|error| {
+                        warn_with_peers!(
+                            "failed to generate a RANDAO hash chain for validator \
+                             {validator_index}: {error}"
+                        );
+                    })
+                    .ok()?;
+
+                Some((
+                    *pubkey,
+                    RandaoCommitmentRegistration {
+                        validator_index,
+                        commitment,
+                    },
+                ))
+            })
+            .collect_vec();
+
+        if candidates.is_empty() {
+            return;
+        }
+
+        let chain_config = self.chain_source.chain_config.clone_arc();
+        let pool = local.randao_commitment_registration_pool.clone_arc();
+        let beacon_state = beacon_state.clone_arc();
+
+        tokio::spawn(async move {
+            let triples = candidates
+                .iter()
+                .map(|(pubkey, registration)| SigningTriple::<P> {
+                    message: SigningMessage::RandaoCommitmentRegistration(*registration),
+                    // Fork-agnostic, so a registration stays valid across forks.
+                    signing_root: registration.signing_root(&chain_config, beacon_state.as_ref()),
+                    public_key: *pubkey,
+                })
+                .collect_vec();
+
+            let signatures = match signer_snapshot
+                .sign_triples_without_slashing_protection(triples, Some(fork_info))
+                .await
+            {
+                Ok(signatures) => signatures,
+                Err(error) => {
+                    warn_with_peers!("failed to sign RANDAO commitment registrations: {error}");
+                    return;
+                }
+            };
+
+            for ((_, registration), signature) in candidates.into_iter().zip(signatures) {
+                info_with_peers!(
+                    "registering RANDAO hash-chain commitment (validator: {}, commitment: {:?})",
+                    registration.validator_index,
+                    registration.commitment,
+                );
+
+                // Through the pool rather than straight to gossip: it publishes the message,
+                // keeps it across reorgs until it activates, and offers it to our own block
+                // producer first.
+                pool.notify_own_signed_randao_commitment_registration(Arc::new(
+                    SignedRandaoCommitmentRegistration {
+                        message: registration,
+                        signature: signature.into(),
+                    },
+                ));
+            }
         });
     }
 

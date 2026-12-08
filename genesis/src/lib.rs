@@ -33,6 +33,12 @@ use types::{
         beacon_state::BeaconState as DenebBeaconState,
         containers::{BeaconBlock as DenebBeaconBlock, BeaconBlockBody as DenebBeaconBlockBody},
     },
+    eip8321::{
+        beacon_state::BeaconState as Eip8321BeaconState,
+        containers::{
+            BeaconBlock as Eip8321BeaconBlock, BeaconBlockBody as Eip8321BeaconBlockBody,
+        },
+    },
     electra::{
         beacon_state::BeaconState as ElectraBeaconState,
         consts::UNSET_DEPOSIT_REQUESTS_START_INDEX,
@@ -107,6 +113,14 @@ impl<'config, P: Preset> Incremental<'config, P> {
                 ..GloasBeaconBlockBody::default()
             }
             .hash_tree_root(),
+            Phase::Eip8321 => Eip8321BeaconBlockBody::<P> {
+                signed_execution_payload_bid: SignedExecutionPayloadBid {
+                    message: gloas_execution_payload_bid.clone(),
+                    ..SignedExecutionPayloadBid::default()
+                },
+                ..Eip8321BeaconBlockBody::default()
+            }
+            .hash_tree_root(),
         };
 
         let latest_block_header = BeaconBlockHeader {
@@ -174,6 +188,17 @@ impl<'config, P: Preset> Incremental<'config, P> {
                 deposit_requests_start_index: UNSET_DEPOSIT_REQUESTS_START_INDEX,
                 latest_execution_payload_bid: gloas_execution_payload_bid,
                 ..GloasBeaconState::default()
+            }
+            .into(),
+            // `randao_commitments` starts empty and gains an unset entry per validator added
+            // by `add_validator_to_registry`, so it stays aligned with `validators`.
+            Phase::Eip8321 => Eip8321BeaconState {
+                slot,
+                fork,
+                latest_block_header,
+                deposit_requests_start_index: UNSET_DEPOSIT_REQUESTS_START_INDEX,
+                latest_execution_payload_bid: gloas_execution_payload_bid,
+                ..Eip8321BeaconState::default()
             }
             .into(),
         };
@@ -418,6 +443,16 @@ fn beacon_block_internal<P: Preset>(
             },
             ..Default::default()
         })),
+        Phase::Eip8321 => BeaconBlock::from(Hc::new(Eip8321BeaconBlock {
+            body: Eip8321BeaconBlockBody {
+                signed_execution_payload_bid: SignedExecutionPayloadBid {
+                    message: execution_payload_bid.unwrap_or_default(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })),
     }
     .with_state_root(state_root)
     .with_zero_signature()
@@ -516,7 +551,7 @@ mod spec_tests {
         let expected_genesis_state = case.ssz::<_, BeaconState<Minimal>>(&config, "state");
 
         let execution_payload_header = match phase {
-            Phase::Phase0 | Phase::Altair | Phase::Gloas => {
+            Phase::Phase0 | Phase::Altair | Phase::Gloas | Phase::Eip8321 => {
                 assert!(!case.exists("execution_payload_header"));
                 None
             }

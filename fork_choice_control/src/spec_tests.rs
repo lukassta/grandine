@@ -243,6 +243,30 @@ struct ViableHeadRootAndWeight {
     ["consensus-spec-tests/tests/minimal/gloas/fork_choice/payload_timeliness/*/*"]             [gloas_minimal_payload_timeliness]             [Minimal] [Gloas];
     ["consensus-spec-tests/tests/minimal/gloas/fork_choice/reorg/*/*"]                          [gloas_minimal_reorg]                          [Minimal] [Gloas];
     ["consensus-spec-tests/tests/minimal/gloas/fork_choice/withholding/*/*"]                    [gloas_minimal_withholding]                    [Minimal] [Gloas];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/ex_ante/*/*"]                      [eip8321_mainnet_ex_ante]                      [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/get_head/*/*"]                     [eip8321_mainnet_get_head]                     [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/get_parent_payload_status/*/*"]    [eip8321_mainnet_get_parent_payload_status]    [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/on_attestation/*/*"]               [eip8321_mainnet_on_attestation]               [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/on_block/*/*"]                     [eip8321_mainnet_on_block]                     [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/on_execution_payload_envelope/*/*"]  [eip8321_mainnet_on_execution_payload_envelope]  [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/on_payload_attestation_message/*/*"] [eip8321_mainnet_on_payload_attestation_message] [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/payload_data_availability/*/*"]    [eip8321_mainnet_payload_data_availability]    [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/mainnet/eip8321/fork_choice/payload_timeliness/*/*"]           [eip8321_mainnet_payload_timeliness]           [Mainnet] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fast_confirmation/*/*/*"]                      [eip8321_minimal_fast_confirmation]            [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/deposit_with_reorg/*/*"]           [eip8321_minimal_deposit_with_reorg]           [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/ex_ante/*/*"]                      [eip8321_minimal_ex_ante]                      [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/filter_node_tree_variants/*/*"]    [eip8321_minimal_filter_node_tree_variants]    [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/get_head/*/*"]                     [eip8321_minimal_get_head]                     [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/get_parent_payload_status/*/*"]    [eip8321_minimal_get_parent_payload_status]    [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/on_attestation/*/*"]               [eip8321_minimal_on_attestation]               [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/on_block/*/*"]                     [eip8321_minimal_on_block]                     [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/on_execution_payload_envelope/*/*"]  [eip8321_minimal_on_execution_payload_envelope]  [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/on_payload_attestation_message/*/*"] [eip8321_minimal_on_payload_attestation_message] [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/should_apply_proposer_boost/*/*"]  [eip8321_minimal_should_apply_proposer_boost]  [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/payload_data_availability/*/*"]    [eip8321_minimal_payload_data_availability]    [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/payload_timeliness/*/*"]           [eip8321_minimal_payload_timeliness]           [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/reorg/*/*"]                        [eip8321_minimal_reorg]                        [Minimal] [Eip8321];
+    ["consensus-spec-tests/tests/minimal/eip8321/fork_choice/withholding/*/*"]                  [eip8321_minimal_withholding]                  [Minimal] [Eip8321];
 )]
 #[test_resources(glob)]
 fn function_name(case: Case<'_>) {
@@ -533,7 +557,7 @@ async fn run_case<P: Preset>(config: &Arc<Config>, case: Case<'_>) {
                     | Phase::Bellatrix
                     | Phase::Capella
                     | Phase::Deneb => AttesterSlashing::Phase0(case.ssz(config, file_name)),
-                    Phase::Electra | Phase::Fulu | Phase::Gloas => {
+                    Phase::Electra | Phase::Fulu | Phase::Gloas | Phase::Eip8321 => {
                         AttesterSlashing::Electra(case.ssz(config, file_name))
                     }
                 };

@@ -61,6 +61,7 @@ options=(
     --package predefined_chains
     --package prometheus_metrics
     --package pubkey_cache
+    --package randao_chain
     --package runtime
     --package serde_utils
     --package shuffling

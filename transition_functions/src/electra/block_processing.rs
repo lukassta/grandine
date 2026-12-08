@@ -38,7 +38,7 @@ use itertools::izip;
 use pubkey_cache::PubkeyCache;
 #[cfg(not(target_os = "zkvm"))]
 use rayon::iter::ParallelIterator as _;
-use ssz::{Hc, SszHash as _, SszList as _};
+use ssz::{Hc, SszHash as _, SszList as _, SszListMut as _};
 use tap::Pipe as _;
 use typenum::{NonZero, Unsigned as _};
 use types::{
@@ -47,6 +47,7 @@ use types::{
     combined::ExecutionPayloadParams,
     config::Config,
     deneb::containers::ExecutionPayloadHeader,
+    eip8321::consts::UNSET_RANDAO_COMMITMENT,
     electra::{
         beacon_state::BeaconState as ElectraBeaconState,
         consts::{FULL_EXIT_REQUEST_AMOUNT, UNSET_DEPOSIT_REQUESTS_START_INDEX},
@@ -922,6 +923,11 @@ pub fn add_validator_to_registry<P: Preset>(
     state.previous_epoch_participation_mut().push(0)?;
     state.current_epoch_participation_mut().push(0)?;
     state.inactivity_scores_mut().push(0)?;
+
+    // > [New in EIP8321]
+    if let Some(randao_commitments) = state.randao_commitments_mut() {
+        randao_commitments.push(UNSET_RANDAO_COMMITMENT)?;
+    }
 
     Ok(())
 }

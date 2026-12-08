@@ -240,6 +240,42 @@ pub mod gloas {
         process_withdrawals, validate_execution_payload_bid, verify_execution_requests_limits,
     };
 
+    pub(crate) use block_processing::{
+        process_block, process_block_for_gossip, process_execution_payload_bid, process_operations,
+    };
+    pub(crate) use epoch_processing::{
+        process_builder_pending_payments, process_epoch, process_pending_deposits,
+        process_ptc_window,
+    };
+    pub(crate) use slot_processing::{process_slot, process_slots};
+    pub(crate) use state_transition::{state_transition, verify_signatures};
+
+    // EIP-8321 runs the Gloas operation spec tests against its own state.
+    #[cfg(test)]
+    pub(crate) use block_processing::{
+        apply_attestation, process_attester_slashing, process_payload_attestation,
+        process_proposer_slashing, validate_attestation_with_verifier,
+    };
+    #[cfg(test)]
+    pub(crate) use execution_payload_processing::{
+        process_builder_deposit_request, process_builder_exit_request,
+    };
+
+    mod block_processing;
+    mod epoch_processing;
+    mod execution_payload_processing;
+    mod slot_processing;
+    mod state_transition;
+}
+
+pub mod eip8321 {
+    pub use block_processing::{
+        process_randao, process_randao_commitment_registration,
+        validate_randao_commitment_registration,
+        validate_randao_commitment_registration_with_verifier, verify_hash_chain_reveal,
+    };
+    pub use epoch_processing::process_pending_randao_commitments;
+
     pub(crate) use block_processing::{process_block, process_block_for_gossip};
     pub(crate) use epoch_processing::process_epoch;
     pub(crate) use slot_processing::process_slots;
@@ -247,7 +283,6 @@ pub mod gloas {
 
     mod block_processing;
     mod epoch_processing;
-    mod execution_payload_processing;
     mod slot_processing;
     mod state_transition;
 }

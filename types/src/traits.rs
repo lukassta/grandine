@@ -60,8 +60,8 @@ use crate::{
     },
     collections::{
         BuilderPendingPayments, BuilderPendingWithdrawals, Builders, Eth1DataVotes,
-        HistoricalRoots, PayloadExpectedWithdrawals, ProposerLookahead, PtcWindow, RandaoMixes,
-        RecentRoots, Slashings,
+        HistoricalRoots, PayloadExpectedWithdrawals, ProposerLookahead, PtcWindow,
+        RandaoCommitments, RandaoMixes, RecentRoots, Slashings,
     },
     combined::{
         Attestation as CombinedAtteststation, AttesterSlashing as CombinedAttesterSlashing,
@@ -81,6 +81,12 @@ use crate::{
             ExecutionPayloadHeader as DenebExecutionPayloadHeader,
         },
         primitives::KzgCommitment,
+    },
+    eip8321::{
+        beacon_state::BeaconState as Eip8321BeaconState,
+        containers::{
+            BeaconBlock as Eip8321BeaconBlock, BeaconBlockBody as Eip8321BeaconBlockBody,
+        },
     },
     electra::{
         beacon_state::BeaconState as ElectraBeaconState,
@@ -371,6 +377,21 @@ pub trait BeaconState<P: Preset>: SszHash<PackingFactor = U1> + Send + Sync {
     [true];
 
     [P: Preset]
+    [Eip8321BeaconState<P>]
+    [self.field]
+    [&self.field]
+    [&mut self.field]
+    [(&mut self.validators, &self.balances)]
+    [(&mut self.balances, &self.slashings)]
+    [Some(self)]
+    [Some(self)]
+    [Some(self)]
+    [true]
+    [true]
+    [true]
+    [true];
+
+    [P: Preset]
     [CombinedBeaconState<P>]
     [
         match self {
@@ -382,6 +403,7 @@ pub trait BeaconState<P: Preset>: SszHash<PackingFactor = U1> + Send + Sync {
             Self::Electra(state) => state.field,
             Self::Fulu(state) => state.field,
             Self::Gloas(state) => state.field,
+            Self::Eip8321(state) => state.field,
         }
     ]
     [
@@ -394,6 +416,7 @@ pub trait BeaconState<P: Preset>: SszHash<PackingFactor = U1> + Send + Sync {
             Self::Electra(state) => &state.field,
             Self::Fulu(state) => &state.field,
             Self::Gloas(state) => &state.field,
+            Self::Eip8321(state) => &state.field,
         }
     ]
     [
@@ -406,6 +429,7 @@ pub trait BeaconState<P: Preset>: SszHash<PackingFactor = U1> + Send + Sync {
             Self::Electra(state) => &mut state.field,
             Self::Fulu(state) => &mut state.field,
             Self::Gloas(state) => &mut state.field,
+            Self::Eip8321(state) => &mut state.field,
         }
     ]
     [
@@ -418,6 +442,7 @@ pub trait BeaconState<P: Preset>: SszHash<PackingFactor = U1> + Send + Sync {
             Self::Electra(state) => state.validators_mut_with_balances(),
             Self::Fulu(state) => state.validators_mut_with_balances(),
             Self::Gloas(state) => state.validators_mut_with_balances(),
+            Self::Eip8321(state) => state.validators_mut_with_balances(),
         }
     ]
     [
@@ -430,6 +455,7 @@ pub trait BeaconState<P: Preset>: SszHash<PackingFactor = U1> + Send + Sync {
             Self::Electra(state) => state.balances_mut_with_slashings(),
             Self::Fulu(state) => state.balances_mut_with_slashings(),
             Self::Gloas(state) => state.balances_mut_with_slashings(),
+            Self::Eip8321(state) => state.balances_mut_with_slashings(),
         }
     ]
     [self.post_electra()]
@@ -627,6 +653,12 @@ pub trait PostAltairBeaconState<P: Preset>: BeaconState<P> {
     [&self.field]
     [&mut self.field]
     [(&mut self.field, &self.validators)];
+
+    [P: Preset]
+    [Eip8321BeaconState<P>]
+    [&self.field]
+    [&mut self.field]
+    [(&mut self.field, &self.validators)];
 )]
 impl<parameters> PostAltairBeaconState<P> for implementor {
     #[duplicate_item(
@@ -734,6 +766,16 @@ impl<P: Preset> PostBellatrixBeaconState<P> for FuluBeaconState<P> {
 }
 
 impl<P: Preset> PostBellatrixBeaconState<P> for GloasBeaconState<P> {
+    fn latest_execution_payload_header(&self) -> &dyn ExecutionPayload<P> {
+        &self.latest_execution_payload_bid
+    }
+
+    fn latest_execution_payload_header_mut(&mut self) -> &mut dyn ExecutionPayload<P> {
+        &mut self.latest_execution_payload_bid
+    }
+}
+
+impl<P: Preset> PostBellatrixBeaconState<P> for Eip8321BeaconState<P> {
     fn latest_execution_payload_header(&self) -> &dyn ExecutionPayload<P> {
         &self.latest_execution_payload_bid
     }
@@ -859,6 +901,24 @@ impl<P: Preset> PostCapellaBeaconState<P> for GloasBeaconState<P> {
     }
 }
 
+impl<P: Preset> PostCapellaBeaconState<P> for Eip8321BeaconState<P> {
+    fn next_withdrawal_index(&self) -> WithdrawalIndex {
+        self.next_withdrawal_index
+    }
+
+    fn next_withdrawal_index_mut(&mut self) -> &mut WithdrawalIndex {
+        &mut self.next_withdrawal_index
+    }
+
+    fn next_withdrawal_validator_index(&self) -> ValidatorIndex {
+        self.next_withdrawal_validator_index
+    }
+
+    fn next_withdrawal_validator_index_mut(&mut self) -> &mut ValidatorIndex {
+        &mut self.next_withdrawal_validator_index
+    }
+}
+
 pub trait PostElectraBeaconState<P: Preset>: PostCapellaBeaconState<P> {
     fn deposit_requests_start_index(&self) -> u64;
     fn deposit_balance_to_consume(&self) -> Gwei;
@@ -879,6 +939,11 @@ pub trait PostElectraBeaconState<P: Preset>: PostCapellaBeaconState<P> {
     fn pending_deposits_mut(&mut self) -> &mut dyn SszListMut<PendingDeposit>;
     fn pending_partial_withdrawals_mut(&mut self) -> &mut dyn SszListMut<PendingPartialWithdrawal>;
     fn pending_consolidations_mut(&mut self) -> &mut dyn SszListMut<PendingConsolidation>;
+
+    /// [New in EIP-8321] `None` before EIP-8321.
+    ///
+    /// Exposed here so that `add_validator_to_registry` can keep one commitment per validator.
+    fn randao_commitments_mut(&mut self) -> Option<&mut RandaoCommitments>;
 }
 
 #[duplicate_item(
@@ -886,31 +951,43 @@ pub trait PostElectraBeaconState<P: Preset>: PostCapellaBeaconState<P> {
     implementor
     get_copy(field)
     get_ref(field)
-    get_ref_mut(field, method);
+    get_ref_mut(field, method)
+    randao_commitments_mut_body;
 
     [P: Preset, S: PostElectraBeaconState<P>]
     [Hc<S>]
     [self.as_ref().field()]
     [self.as_ref().field()]
-    [self.as_mut().method()];
+    [self.as_mut().method()]
+    [self.as_mut().randao_commitments_mut()];
 
     [P: Preset]
     [ElectraBeaconState<P>]
     [self.field]
     [&self.field]
-    [&mut self.field];
+    [&mut self.field]
+    [None];
 
     [P: Preset]
     [FuluBeaconState<P>]
     [self.field]
     [&self.field]
-    [&mut self.field];
+    [&mut self.field]
+    [None];
 
     [P: Preset]
     [GloasBeaconState<P>]
     [self.field]
     [&self.field]
-    [&mut self.field];
+    [&mut self.field]
+    [None];
+
+    [P: Preset]
+    [Eip8321BeaconState<P>]
+    [self.field]
+    [&self.field]
+    [&mut self.field]
+    [Some(&mut self.randao_commitments)];
 )]
 impl<parameters> PostElectraBeaconState<P> for implementor {
     #[duplicate_item(
@@ -951,6 +1028,10 @@ impl<parameters> PostElectraBeaconState<P> for implementor {
     fn method(&mut self) -> &mut return_type {
         get_ref_mut([field], [method])
     }
+
+    fn randao_commitments_mut(&mut self) -> Option<&mut RandaoCommitments> {
+        randao_commitments_mut_body
+    }
 }
 
 pub trait PostFuluBeaconState<P: Preset>: PostElectraBeaconState<P> {
@@ -979,6 +1060,16 @@ impl<P: Preset> PostFuluBeaconState<P> for FuluBeaconState<P> {
 }
 
 impl<P: Preset> PostFuluBeaconState<P> for GloasBeaconState<P> {
+    fn proposer_lookahead(&self) -> &ProposerLookahead<P> {
+        &self.proposer_lookahead
+    }
+
+    fn proposer_lookahead_mut(&mut self) -> &mut ProposerLookahead<P> {
+        &mut self.proposer_lookahead
+    }
+}
+
+impl<P: Preset> PostFuluBeaconState<P> for Eip8321BeaconState<P> {
     fn proposer_lookahead(&self) -> &ProposerLookahead<P> {
         &self.proposer_lookahead
     }
@@ -1025,6 +1116,12 @@ pub trait PostGloasBeaconState<P: Preset>: PostFuluBeaconState<P> {
 
     [P: Preset]
     [GloasBeaconState<P>]
+    [self.field]
+    [&self.field]
+    [&mut self.field];
+
+    [P: Preset]
+    [Eip8321BeaconState<P>]
     [self.field]
     [&self.field]
     [&mut self.field];
@@ -1102,6 +1199,7 @@ impl<P: Preset> SignedBeaconBlock<P> for CombinedSignedBeaconBlock<P> {
             Self::Electra(block) => &block.message,
             Self::Fulu(block) => &block.message,
             Self::Gloas(block) => &block.message,
+            Self::Eip8321(block) => &block.message,
         }
     }
 
@@ -1115,6 +1213,7 @@ impl<P: Preset> SignedBeaconBlock<P> for CombinedSignedBeaconBlock<P> {
             Self::Electra(block) => block.signature,
             Self::Fulu(block) => block.signature,
             Self::Gloas(block) => block.signature,
+            Self::Eip8321(block) => block.signature,
         }
     }
 }
@@ -1286,6 +1385,7 @@ pub trait BeaconBlock<P: Preset>: SszHash<PackingFactor = U1> {
     [Hc<ElectraBeaconBlock<P>>]      [self.field]    [&self.field];
     [Hc<FuluBeaconBlock<P>>]         [self.field]    [&self.field];
     [Hc<GloasBeaconBlock<P>>]        [self.field]    [&self.field];
+    [Hc<Eip8321BeaconBlock<P>>]        [self.field]    [&self.field];
 
     [BellatrixBlindedBeaconBlock<P>] [self.field]    [&self.field];
     [CapellaBlindedBeaconBlock<P>]   [self.field]    [&self.field];
@@ -1304,6 +1404,7 @@ pub trait BeaconBlock<P: Preset>: SszHash<PackingFactor = U1> {
             Self::Electra(block) => block.field,
             Self::Fulu(block) => block.field,
             Self::Gloas(block) => block.field,
+            Self::Eip8321(block) => block.field,
         }
     ]
     [
@@ -1316,6 +1417,7 @@ pub trait BeaconBlock<P: Preset>: SszHash<PackingFactor = U1> {
             Self::Electra(block) => &block.field,
             Self::Fulu(block) => &block.field,
             Self::Gloas(block) => &block.field,
+            Self::Eip8321(block) => &block.field,
         }
     ];
 
@@ -1404,6 +1506,7 @@ pub trait BeaconBlockBody<P: Preset>: SszHash<PackingFactor = U1> {
     [ElectraBeaconBlockBody<P>]          [None]           [Some(self)]     [Some(self)]     [Some(self)]     [Some(self)]     [Some(self)]     [None]           [Some(self)]     [None]           [None];
     [FuluBeaconBlockBody<P>]             [None]           [Some(self)]     [Some(self)]     [Some(self)]     [Some(self)]     [Some(self)]     [None]           [Some(self)]     [None]           [None];
     [GloasBeaconBlockBody<P>]            [None]           [Some(self)]     [None]           [Some(self)]     [Some(self)]     [None]           [Some(self)]     [None]           [Some(self)]     [Some(self)];
+    [Eip8321BeaconBlockBody<P>]            [None]           [Some(self)]     [None]           [Some(self)]     [Some(self)]     [None]           [Some(self)]     [None]           [Some(self)]     [Some(self)];
 
     // `BellatrixBlindedBeaconBlockBody` does not implement `BlockBodyWithExecutionPayload`
     // because it does not have an `execution_payload` field.
@@ -1656,6 +1759,12 @@ impl<P: Preset> BlockBodyWithSyncAggregate<P> for GloasBeaconBlockBody<P> {
     }
 }
 
+impl<P: Preset> BlockBodyWithSyncAggregate<P> for Eip8321BeaconBlockBody<P> {
+    fn sync_aggregate(&self) -> SyncAggregate<P> {
+        self.sync_aggregate
+    }
+}
+
 impl<P: Preset> BlockBodyWithSyncAggregate<P> for BellatrixBlindedBeaconBlockBody<P> {
     fn sync_aggregate(&self) -> SyncAggregate<P> {
         self.sync_aggregate
@@ -1804,6 +1913,12 @@ impl<P: Preset> BlockBodyWithBlsToExecutionChanges<P> for GloasBeaconBlockBody<P
     }
 }
 
+impl<P: Preset> BlockBodyWithBlsToExecutionChanges<P> for Eip8321BeaconBlockBody<P> {
+    fn bls_to_execution_changes(&self) -> &dyn SszList<SignedBlsToExecutionChange> {
+        &self.bls_to_execution_changes
+    }
+}
+
 // Previously `PostDenebBeaconBlockBody`
 pub trait BlockBodyWithBlobKzgCommitments<P: Preset>: BeaconBlockBody<P> {
     // TODO(feature/deneb): method for state is_post_deneb
@@ -1852,6 +1967,12 @@ impl<P: Preset> BlockBodyWithBlobKzgCommitments<P> for GloasBeaconBlockBody<P> {
     }
 }
 
+impl<P: Preset> BlockBodyWithBlobKzgCommitments<P> for Eip8321BeaconBlockBody<P> {
+    fn blob_kzg_commitments(&self) -> &dyn SszList<KzgCommitment> {
+        self.signed_execution_payload_bid().blob_kzg_commitments()
+    }
+}
+
 // Previously in `PostElectraBeaconBlockBody`
 pub trait BlockBodyWithElectraAttestations<P: Preset>: BeaconBlockBody<P> {
     fn attestations(&self) -> &ContiguousList<ElectraAttestation<P>, P::MaxAttestationsElectra>;
@@ -1875,6 +1996,12 @@ pub trait BlockBodyWithGloasAttestations<P: Preset>: BeaconBlockBody<P> {
 }
 
 impl<P: Preset> BlockBodyWithGloasAttestations<P> for GloasBeaconBlockBody<P> {
+    fn attestations(&self) -> &ProgressiveList<GloasAttestation<P>> {
+        &self.attestations
+    }
+}
+
+impl<P: Preset> BlockBodyWithGloasAttestations<P> for Eip8321BeaconBlockBody<P> {
     fn attestations(&self) -> &ProgressiveList<GloasAttestation<P>> {
         &self.attestations
     }
@@ -1906,6 +2033,12 @@ pub trait BlockBodyWithGloasAttesterSlashings<P: Preset>: BeaconBlockBody<P> {
 }
 
 impl<P: Preset> BlockBodyWithGloasAttesterSlashings<P> for GloasBeaconBlockBody<P> {
+    fn attester_slashings(&self) -> &ProgressiveList<GloasAttesterSlashing<P>> {
+        &self.attester_slashings
+    }
+}
+
+impl<P: Preset> BlockBodyWithGloasAttesterSlashings<P> for Eip8321BeaconBlockBody<P> {
     fn attester_slashings(&self) -> &ProgressiveList<GloasAttesterSlashing<P>> {
         &self.attester_slashings
     }
@@ -1950,11 +2083,23 @@ impl<P: Preset> BlockBodyWithPayloadBid<P> for GloasBeaconBlockBody<P> {
     }
 }
 
+impl<P: Preset> BlockBodyWithPayloadBid<P> for Eip8321BeaconBlockBody<P> {
+    fn signed_execution_payload_bid(&self) -> &SignedExecutionPayloadBid<P> {
+        &self.signed_execution_payload_bid
+    }
+}
+
 pub trait BlockBodyWithPayloadAttestations<P: Preset>: BeaconBlockBody<P> {
     fn payload_attestations(&self) -> &ProgressiveList<PayloadAttestation<P>>;
 }
 
 impl<P: Preset> BlockBodyWithPayloadAttestations<P> for GloasBeaconBlockBody<P> {
+    fn payload_attestations(&self) -> &ProgressiveList<PayloadAttestation<P>> {
+        &self.payload_attestations
+    }
+}
+
+impl<P: Preset> BlockBodyWithPayloadAttestations<P> for Eip8321BeaconBlockBody<P> {
     fn payload_attestations(&self) -> &ProgressiveList<PayloadAttestation<P>> {
         &self.payload_attestations
     }

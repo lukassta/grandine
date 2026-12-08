@@ -24,6 +24,14 @@ SSZ_TESTS_DIR="ssz-spec-tests"
 SSZ_VERSION_FILE="${SSZ_TESTS_DIR}/.version"
 SSZ_URL="https://github.com/ethereum/ssz-specs/releases/download/${SSZ_SPEC_VERSION}/ssz-test-vectors-${SSZ_SPEC_VERSION}.tar.gz"
 
+# EIP-8321 (hash-chain RANDAO) is not part of an upstream release yet. Its test vectors
+# come from the release of the consensus-specs fork that specifies it, and only the
+# `eip8321` directories are extracted from it.
+EIP8321_SPEC_VERSION="${EIP8321_SPEC_VERSION:-v1.7.0-eip8321.2}"
+EIP8321_VERSION_FILE="${TESTS_DIR}/.eip8321-version"
+EIP8321_BASE_URL="https://github.com/lukassta/consensus-specs/releases/download/${EIP8321_SPEC_VERSION}"
+EIP8321_PRESETS=("minimal" "mainnet")
+
 # Tarballs to download. "comptests" bundles the fork choice compliance tests
 # that are now part of the consensus-spec release (run by compliance_tests.rs).
 TARBALLS=("general" "minimal" "mainnet" "comptests")
@@ -32,6 +40,7 @@ TARBALLS=("general" "minimal" "mainnet" "comptests")
 if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" ]]; then
     TESTS_DIR=$(cygpath -m "$TESTS_DIR")
     VERSION_FILE=$(cygpath -m "$VERSION_FILE")
+    EIP8321_VERSION_FILE=$(cygpath -m "$EIP8321_VERSION_FILE")
     CRYPTO_TESTS_DIR=$(cygpath -m "$CRYPTO_TESTS_DIR")
     CRYPTO_VERSION_FILE=$(cygpath -m "$CRYPTO_VERSION_FILE")
     SSZ_TESTS_DIR=$(cygpath -m "$SSZ_TESTS_DIR")
@@ -314,6 +323,63 @@ download_ssz_tests() {
     return 1
 }
 
+download_eip8321_tests() {
+    if [[ -f "$EIP8321_VERSION_FILE" ]]; then
+        local existing_version
+        existing_version=$(<"$EIP8321_VERSION_FILE")
+        if [[ "$existing_version" == "$EIP8321_SPEC_VERSION" ]]; then
+            echo "EIP-8321 tests ${EIP8321_SPEC_VERSION} already exist."
+            return 0
+        fi
+
+        echo "Found existing EIP-8321 tests version ${existing_version}, updating to ${EIP8321_SPEC_VERSION}..."
+    fi
+
+    echo "Downloading EIP-8321 tests ${EIP8321_SPEC_VERSION}..."
+
+    local preset
+    for preset in "${EIP8321_PRESETS[@]}"; do
+        local temp_file="${TESTS_DIR}/.eip8321-${preset}.tar.gz.tmp"
+        local subdir="tests/${preset}/eip8321"
+        local attempt=1
+        local extracted=false
+
+        while [[ $attempt -le $MAX_RETRIES ]]; do
+            echo "Downloading EIP-8321 ${preset}.tar.gz (attempt ${attempt}/${MAX_RETRIES})..."
+
+            rm -rf "${TESTS_DIR:?}/${subdir}"
+
+            if fetch_url "${EIP8321_BASE_URL}/${preset}.tar.gz" "$temp_file" \
+                && gzip -t "$temp_file" 2>/dev/null \
+                && tar -xzf "$temp_file" -C "$TESTS_DIR" "$subdir" \
+                && [[ -n "$(ls -A "${TESTS_DIR}/${subdir}" 2>/dev/null)" ]]; then
+                echo "  ✓ EIP-8321 ${preset} tests extracted and verified"
+                extracted=true
+                rm -f "$temp_file"
+                break
+            fi
+
+            echo "  ✗ Failed to download or extract EIP-8321 ${preset}.tar.gz"
+            rm -f "$temp_file"
+
+            if [[ $attempt -lt $MAX_RETRIES ]]; then
+                echo "  Retrying in 2 seconds..."
+                sleep 2
+            fi
+
+            attempt=$((attempt + 1))
+        done
+
+        if [[ "$extracted" != true ]]; then
+            echo "Error: Failed to download EIP-8321 ${preset} tests after ${MAX_RETRIES} attempts"
+            return 1
+        fi
+    done
+
+    echo "$EIP8321_SPEC_VERSION" > "$EIP8321_VERSION_FILE"
+}
+
 download_consensus_tests
+download_eip8321_tests
 download_cryptography_tests
 download_ssz_tests

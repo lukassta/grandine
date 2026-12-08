@@ -28,22 +28,23 @@ use futures::{
     lock::Mutex,
     stream::{FuturesOrdered, FuturesUnordered, StreamExt as _},
 };
-use helper_functions::{accessors, misc, predicates};
+use helper_functions::{accessors, misc, predicates, verifier::SingleVerifier};
 use itertools::{Either, Itertools as _};
 use keymanager::ProposerConfigs;
 use logging::{debug_with_peers, error_with_peers, info_with_peers, warn_with_peers};
 use operation_pools::{
     AttestationAggPool, BlsToExecutionChangePool, PayloadAttestationAggPool, PoolAdditionOutcome,
-    PoolAttestation, PoolRejectionReason, SyncCommitteeAggPool,
+    PoolAttestation, PoolRejectionReason, RandaoCommitmentRegistrationPool, SyncCommitteeAggPool,
 };
 use prometheus_metrics::Metrics;
 use pubkey_cache::PubkeyCache;
+use randao_chain::HashChainStore;
 use ssz::{BitVector, ContiguousList, Hc, ProgressiveList, SszHash, SszList as _};
 use std_ext::ArcExt as _;
 use tap::Pipe as _;
 use tokio::task::JoinHandle;
 use tracing::instrument;
-use transition_functions::{capella, electra, gloas, unphased};
+use transition_functions::{capella, eip8321, electra, gloas, unphased};
 use try_from_iterator::TryFromIterator as _;
 use typenum::Unsigned as _;
 use types::{
@@ -77,6 +78,10 @@ use types::{
         },
         primitives::{Blob, KzgCommitment},
     },
+    eip8321::containers::{
+        BeaconBlock as Eip8321BeaconBlock, BeaconBlockBody as Eip8321BeaconBlockBody,
+        SignedRandaoCommitmentRegistration,
+    },
     electra::containers::{
         Attestation as ElectraAttestation, AttesterSlashing as ElectraAttesterSlashing,
         BeaconBlock as ElectraBeaconBlock, BeaconBlockBody as ElectraBeaconBlockBody,
@@ -103,7 +108,7 @@ use types::{
         },
         primitives::{
             CommitteeIndex, Epoch, ExecutionAddress, ExecutionBlockHash, ExecutionBlockNumber,
-            Gwei, H256, Slot, Uint256, ValidatorIndex,
+            Gwei, H256, Slot, Uint256, UnixSeconds, ValidatorIndex,
         },
     },
     preset::{Preset, SyncSubcommitteeSize},
@@ -149,6 +154,8 @@ impl<P: Preset, W: Wait> BlockProducer<P, W> {
         execution_engine: Arc<Eth1ExecutionEngine<P>>,
         attestation_agg_pool: Arc<AttestationAggPool<P, W>>,
         bls_to_execution_change_pool: Arc<BlsToExecutionChangePool>,
+        randao_commitment_registration_pool: Arc<RandaoCommitmentRegistrationPool>,
+        hash_chain_store: Arc<HashChainStore>,
         sync_committee_agg_pool: Arc<SyncCommitteeAggPool<P, W>>,
         payload_attestation_agg_pool: Arc<PayloadAttestationAggPool<P, W>>,
         metrics: Option<Arc<Metrics>>,
@@ -169,6 +176,8 @@ impl<P: Preset, W: Wait> BlockProducer<P, W> {
             execution_engine,
             attestation_agg_pool,
             bls_to_execution_change_pool,
+            randao_commitment_registration_pool,
+            hash_chain_store,
             sync_committee_agg_pool,
             payload_attestation_agg_pool,
             prepared_proposers: Mutex::new(HashMap::new()),
@@ -615,6 +624,12 @@ impl<P: Preset, W: Wait> BlockProducer<P, W> {
                 state,
                 exit,
             ),
+            BeaconState::Eip8321(state) => electra::validate_voluntary_exit(
+                &self.producer_context.chain_config,
+                &self.producer_context.pubkey_cache,
+                state,
+                exit,
+            ),
         };
 
         let outcome = match result {
@@ -869,6 +884,8 @@ struct ProducerContext<P: Preset, W: Wait> {
     execution_engine: Arc<Eth1ExecutionEngine<P>>,
     attestation_agg_pool: Arc<AttestationAggPool<P, W>>,
     bls_to_execution_change_pool: Arc<BlsToExecutionChangePool>,
+    randao_commitment_registration_pool: Arc<RandaoCommitmentRegistrationPool>,
+    hash_chain_store: Arc<HashChainStore>,
     sync_committee_agg_pool: Arc<SyncCommitteeAggPool<P, W>>,
     payload_attestation_agg_pool: Arc<PayloadAttestationAggPool<P, W>>,
     prepared_proposers: Mutex<HashMap<ValidatorIndex, ExecutionAddress>>,
@@ -1223,7 +1240,7 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
                     blob_kzg_commitments: ContiguousList::default(),
                 },
             })),
-            Phase::Electra | Phase::Fulu | Phase::Gloas => {
+            Phase::Electra | Phase::Fulu | Phase::Gloas | Phase::Eip8321 => {
                 // Store results in a vec to preserve insertion order and thus the results of the packing algorithm
                 let mut results: Vec<(
                     AttestationData,
@@ -1325,7 +1342,7 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
                             execution_requests: ElectraExecutionRequests::default(),
                         },
                     })),
-                    Phase::Gloas => {
+                    Phase::Gloas | Phase::Eip8321 => {
                         let snapshot = self.producer_context.controller.snapshot();
                         let parent_slot = self.beacon_state.latest_block_header().slot;
 
@@ -1356,27 +1373,64 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
 
                         info_with_peers!("block producer prepared parent execution requests");
 
-                        BeaconBlock::from(Hc::new(GloasBeaconBlock {
-                            slot,
-                            proposer_index,
-                            parent_root,
-                            state_root,
-                            body: GloasBeaconBlockBody {
-                                randao_reveal,
-                                eth1_data,
-                                graffiti,
-                                proposer_slashings: proposer_slashings.into(),
-                                attester_slashings: self.prepare_attester_slashings_gloas().await,
-                                attestations: attestations.map(Into::into).into(),
-                                deposits: deposits.into(),
-                                voluntary_exits: voluntary_exits.into(),
-                                sync_aggregate,
-                                bls_to_execution_changes: bls_to_execution_changes.into(),
-                                signed_execution_payload_bid: SignedExecutionPayloadBid::default(),
-                                payload_attestations,
-                                parent_execution_requests,
-                            },
-                        }))
+                        if phase == Phase::Eip8321 {
+                            let (randao_reveal, hash_chain_reveal) =
+                                self.eip8321_randao_reveals(proposer_index, randao_reveal)?;
+
+                            BeaconBlock::from(Hc::new(Eip8321BeaconBlock {
+                                slot,
+                                proposer_index,
+                                parent_root,
+                                state_root,
+                                body: Eip8321BeaconBlockBody {
+                                    randao_reveal,
+                                    eth1_data,
+                                    graffiti,
+                                    proposer_slashings: proposer_slashings.into(),
+                                    attester_slashings: self
+                                        .prepare_attester_slashings_gloas()
+                                        .await,
+                                    attestations: attestations.map(Into::into).into(),
+                                    deposits: deposits.into(),
+                                    voluntary_exits: voluntary_exits.into(),
+                                    sync_aggregate,
+                                    bls_to_execution_changes: bls_to_execution_changes.into(),
+                                    signed_execution_payload_bid:
+                                        SignedExecutionPayloadBid::default(),
+                                    payload_attestations,
+                                    parent_execution_requests,
+                                    hash_chain_reveal,
+                                    randao_commitment_registrations: self
+                                        .prepare_randao_commitment_registrations()
+                                        .await,
+                                },
+                            }))
+                        } else {
+                            BeaconBlock::from(Hc::new(GloasBeaconBlock {
+                                slot,
+                                proposer_index,
+                                parent_root,
+                                state_root,
+                                body: GloasBeaconBlockBody {
+                                    randao_reveal,
+                                    eth1_data,
+                                    graffiti,
+                                    proposer_slashings: proposer_slashings.into(),
+                                    attester_slashings: self
+                                        .prepare_attester_slashings_gloas()
+                                        .await,
+                                    attestations: attestations.map(Into::into).into(),
+                                    deposits: deposits.into(),
+                                    voluntary_exits: voluntary_exits.into(),
+                                    sync_aggregate,
+                                    bls_to_execution_changes: bls_to_execution_changes.into(),
+                                    signed_execution_payload_bid:
+                                        SignedExecutionPayloadBid::default(),
+                                    payload_attestations,
+                                    parent_execution_requests,
+                                },
+                            }))
+                        }
                     }
                     _ => {
                         return Err(AnyhowError::msg(
@@ -1573,49 +1627,69 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
                 .with_execution_requests(execution_requests)
         };
 
-        if let (BeaconState::Gloas(state), BeaconBlock::Gloas(block)) =
-            (&*self.beacon_state, &mut without_state_root_with_payload)
-        {
-            let started_at = std::time::Instant::now();
-            let config = &self.producer_context.chain_config;
-            let scoring_state = prepare_gloas_scoring_state(
-                config,
-                &self.producer_context.pubkey_cache,
-                state,
-                block,
-                |root| {
-                    Ok(self
-                        .producer_context
-                        .controller
-                        .snapshot()
-                        .stored_envelope_by_root(root)?
-                        .map(|envelope| envelope.execution_requests().clone()))
-                },
-            )?;
-            // Attestation packing is optional; parent processing above and final block
-            // validation below must still succeed.
-            block.body.attestations = match self
+        let started_at = std::time::Instant::now();
+        let config = &self.producer_context.chain_config;
+        let stored_parent_requests = |root| {
+            Ok(self
                 .producer_context
-                .attestation_agg_pool
-                .gloas_proposable_attestations(Arc::new(BeaconState::Gloas(scoring_state)))
-                .await
-                .and_then(|attestations| attestations.try_into().map_err(AnyhowError::from))
-            {
-                Ok(attestations) => attestations,
-                Err(error) => {
-                    warn_with_peers!(
-                        "unable to prepare Gloas attestations for slot {} with parent {:?}; \
-                         proposing without attestations: {error:?}",
+                .controller
+                .snapshot()
+                .stored_envelope_by_root(root)?
+                .map(|envelope| envelope.execution_requests().clone()))
+        };
+
+        match (&*self.beacon_state, &mut without_state_root_with_payload) {
+            (BeaconState::Gloas(state), BeaconBlock::Gloas(block)) => {
+                let scoring_state = prepare_gloas_scoring_state(
+                    config,
+                    &self.producer_context.pubkey_cache,
+                    state,
+                    block,
+                    stored_parent_requests,
+                )?;
+
+                block.body.attestations = self
+                    .post_gloas_proposable_attestations(
+                        BeaconState::Gloas(scoring_state),
                         block.slot,
                         block.parent_root,
-                    );
-                    ProgressiveList::default()
-                }
-            };
-            info_with_peers!(
-                "Gloas proposal parent processing and packing elapsed {} us",
-                started_at.elapsed().as_micros()
-            );
+                    )
+                    .await;
+
+                info_with_peers!(
+                    "Gloas proposal parent processing and packing elapsed {} us",
+                    started_at.elapsed().as_micros()
+                );
+            }
+            (BeaconState::Eip8321(state), BeaconBlock::Eip8321(block)) => {
+                let scoring_state = prepare_post_gloas_scoring_state(
+                    config,
+                    &self.producer_context.pubkey_cache,
+                    state,
+                    block.parent_root,
+                    block
+                        .body
+                        .signed_execution_payload_bid
+                        .message
+                        .parent_block_hash,
+                    &mut block.body.parent_execution_requests,
+                    stored_parent_requests,
+                )?;
+
+                block.body.attestations = self
+                    .post_gloas_proposable_attestations(
+                        BeaconState::Eip8321(scoring_state),
+                        block.slot,
+                        block.parent_root,
+                    )
+                    .await;
+
+                info_with_peers!(
+                    "EIP-8321 proposal parent processing and packing elapsed {} us",
+                    started_at.elapsed().as_micros()
+                );
+            }
+            _ => {}
         }
 
         if !self.options.disable_blockprint_graffiti {
@@ -1957,6 +2031,12 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
                     state,
                     *voluntary_exit,
                 ),
+                BeaconState::Eip8321(state) => electra::validate_voluntary_exit(
+                    &self.producer_context.chain_config,
+                    &self.producer_context.pubkey_cache,
+                    state,
+                    *voluntary_exit,
+                ),
             }
             .is_ok()
         });
@@ -2138,7 +2218,6 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
     }
 
     #[instrument(skip_all, level = "debug")]
-    #[expect(clippy::too_many_lines)]
     pub async fn prepare_execution_payload_attributes(
         &self,
     ) -> Result<Option<PayloadAttributes<P>>> {
@@ -2230,72 +2309,207 @@ impl<P: Preset, W: Wait> BlockBuildContext<P, W> {
                     parent_beacon_block_root,
                 })
             }
-            BeaconState::Gloas(state) => {
-                let head_root = self.head_block_root;
-                let target_gas_limit = self.gas_limit()?;
-                let snapshot = self.producer_context.controller.snapshot();
-
-                let withdrawals = if snapshot.should_build_on_full_for(head_root, state.slot())
-                    && let Some(envelope) = snapshot.stored_envelope_by_root(head_root)?
-                {
-                    debug_with_peers!(
-                        "applying parent execution payload from envelope for payload attributes \
-                         preparation (head slot: {}, head root: {head_root:?})",
-                        state.slot(),
-                    );
-
-                    let mut state_copy = state.clone();
-
-                    gloas::apply_parent_execution_payload(
-                        chain_config,
-                        &self.producer_context.pubkey_cache,
-                        &mut state_copy,
-                        envelope.execution_requests(),
-                    )?;
-
-                    gloas::get_expected_withdrawals(&state_copy)?.0
-                } else if state.latest_execution_payload_bid().block_hash
-                    == state.latest_block_hash()
-                {
-                    debug_with_peers!(
-                        "fork boundary case for payload attributes preparation \
-                            (head slot: {}, head root: {head_root:?})",
-                        state.slot(),
-                    );
-
-                    gloas::get_expected_withdrawals(state)?.0
-                } else {
-                    debug_with_peers!(
-                        "using expected withdrawals from the beacon state for payload attributes preparation, \
-                         falling back to direct state access (head slot: {}, head root: {head_root:?})",
-                        state.slot(),
-                    );
-
-                    state
-                        .payload_expected_withdrawals()
-                        .into_iter()
-                        .copied()
-                        .collect()
-                };
-
-                let withdrawals = withdrawals
-                    .into_iter()
-                    .map_into()
-                    .pipe(ContiguousList::try_from_iter)?;
-
-                PayloadAttributes::Gloas(PayloadAttributesV4 {
-                    timestamp,
-                    prev_randao,
-                    suggested_fee_recipient,
-                    withdrawals,
-                    parent_beacon_block_root: state.latest_block_header().hash_tree_root(),
-                    slot_number: state.slot(),
-                    target_gas_limit,
-                })
-            }
+            BeaconState::Gloas(state) => PayloadAttributes::Gloas(self.payload_attributes_v4(
+                state,
+                timestamp,
+                prev_randao,
+                suggested_fee_recipient,
+            )?),
+            // EIP-8321 changes only how RANDAO is revealed, and the execution layer sees Gloas.
+            BeaconState::Eip8321(state) => PayloadAttributes::Gloas(self.payload_attributes_v4(
+                state,
+                timestamp,
+                prev_randao,
+                suggested_fee_recipient,
+            )?),
         };
 
         Ok(Some(payload_attributes))
+    }
+
+    fn payload_attributes_v4(
+        &self,
+        state: &(impl PostGloasBeaconState<P> + Clone),
+        timestamp: UnixSeconds,
+        prev_randao: H256,
+        suggested_fee_recipient: ExecutionAddress,
+    ) -> Result<PayloadAttributesV4<P>> {
+        let chain_config = &self.producer_context.chain_config;
+        let head_root = self.head_block_root;
+        let target_gas_limit = self.gas_limit()?;
+        let snapshot = self.producer_context.controller.snapshot();
+
+        let withdrawals = if snapshot.should_build_on_full_for(head_root, state.slot())
+            && let Some(envelope) = snapshot.stored_envelope_by_root(head_root)?
+        {
+            debug_with_peers!(
+                "applying parent execution payload from envelope for payload attributes \
+                 preparation (head slot: {}, head root: {head_root:?})",
+                state.slot(),
+            );
+
+            let mut state_copy = state.clone();
+
+            gloas::apply_parent_execution_payload(
+                chain_config,
+                &self.producer_context.pubkey_cache,
+                &mut state_copy,
+                envelope.execution_requests(),
+            )?;
+
+            gloas::get_expected_withdrawals(&state_copy)?.0
+        } else if state.latest_execution_payload_bid().block_hash == state.latest_block_hash() {
+            debug_with_peers!(
+                "fork boundary case for payload attributes preparation \
+                    (head slot: {}, head root: {head_root:?})",
+                state.slot(),
+            );
+
+            gloas::get_expected_withdrawals(state)?.0
+        } else {
+            debug_with_peers!(
+                "using expected withdrawals from the beacon state for payload attributes preparation, \
+                 falling back to direct state access (head slot: {}, head root: {head_root:?})",
+                state.slot(),
+            );
+
+            state
+                .payload_expected_withdrawals()
+                .into_iter()
+                .copied()
+                .collect()
+        };
+
+        let withdrawals = withdrawals
+            .into_iter()
+            .map_into()
+            .pipe(ContiguousList::try_from_iter)?;
+
+        Ok(PayloadAttributesV4 {
+            timestamp,
+            prev_randao,
+            suggested_fee_recipient,
+            withdrawals,
+            parent_beacon_block_root: state.latest_block_header().hash_tree_root(),
+            slot_number: state.slot(),
+            target_gas_limit,
+        })
+    }
+
+    /// The `(randao_reveal, hash_chain_reveal)` pair for an EIP-8321 block.
+    ///
+    /// The state being proposed against decides which path applies, not whether this node has
+    /// seen its own registration land: a block including the registration can still be
+    /// orphaned, so the BLS reveal stays in use until `randao_commitments[index]` is set.
+    ///
+    /// Unregistered: the BLS signature stands and the hash-chain reveal is zero.
+    /// Registered: `randao_reveal` becomes the point at infinity and the hash-chain reveal is
+    /// the preimage of the stored commitment.
+    fn eip8321_randao_reveals(
+        &self,
+        proposer_index: ValidatorIndex,
+        bls_randao_reveal: SignatureBytes,
+    ) -> Result<(SignatureBytes, H256)> {
+        let BeaconState::Eip8321(state) = self.beacon_state.as_ref() else {
+            return Ok((bls_randao_reveal, H256::zero()));
+        };
+
+        // Fully qualified because `Itertools::get` is in scope.
+        let commitment = *ssz::SszList::get(&state.randao_commitments, proposer_index)?;
+
+        if commitment.is_zero() {
+            return Ok((bls_randao_reveal, H256::zero()));
+        }
+
+        let reveal = self
+            .producer_context
+            .hash_chain_store
+            .reveal_for(proposer_index, commitment)
+            .ok_or_else(|| {
+                anyhow!(
+                    "no hash-chain reveal held for the commitment in state (validator: \
+                     {proposer_index}, commitment: {commitment:?}); the chain is missing or \
+                     exhausted, so this validator index can no longer propose"
+                )
+            })?;
+
+        Ok((SignatureBytes::empty(), reveal))
+    }
+
+    /// Registrations from the pool that are still valid against the state being proposed
+    /// against, capped at `MAX_RANDAO_COMMITMENT_REGISTRATIONS`.
+    ///
+    /// Each candidate is applied to a copy of the state in turn, the same way block processing
+    /// will apply them. That also rules out two registrations for one validator in a block:
+    /// the first adds a pending entry, so the second fails the already-pending check.
+    async fn prepare_randao_commitment_registrations(
+        &self,
+    ) -> ProgressiveList<SignedRandaoCommitmentRegistration> {
+        let BeaconState::Eip8321(state) = self.beacon_state.as_ref() else {
+            return ProgressiveList::default();
+        };
+
+        let registrations = self
+            .producer_context
+            .randao_commitment_registration_pool
+            .signed_randao_commitment_registrations()
+            .await
+            .map_err(|error| {
+                warn_with_peers!(
+                    "unable to retrieve RANDAO commitment registrations from operation pool: \
+                     {error:?}"
+                );
+            })
+            .unwrap_or_default();
+
+        let mut state_copy = state.clone();
+        let mut included = vec![];
+
+        for registration in registrations {
+            if included.len() as u64 >= P::MAX_RANDAO_COMMITMENT_REGISTRATIONS {
+                break;
+            }
+
+            if eip8321::process_randao_commitment_registration(
+                &self.producer_context.chain_config,
+                &self.producer_context.pubkey_cache,
+                &mut state_copy,
+                registration,
+                SingleVerifier,
+            )
+            .is_ok()
+            {
+                included.push(registration);
+            }
+        }
+
+        ProgressiveList::try_from_iter(included).unwrap_or_default()
+    }
+
+    async fn post_gloas_proposable_attestations(
+        &self,
+        scoring_state: BeaconState<P>,
+        slot: Slot,
+        parent_root: H256,
+    ) -> ProgressiveList<types::gloas::containers::Attestation<P>> {
+        // Attestation packing is optional; parent processing and final block validation must
+        // still succeed without it.
+        match self
+            .producer_context
+            .attestation_agg_pool
+            .gloas_proposable_attestations(Arc::new(scoring_state))
+            .await
+            .and_then(|attestations| attestations.try_into().map_err(AnyhowError::from))
+        {
+            Ok(attestations) => attestations,
+            Err(error) => {
+                warn_with_peers!(
+                    "unable to prepare Gloas attestations for slot {slot} with parent \
+                     {parent_root:?}; proposing without attestations: {error:?}",
+                );
+                ProgressiveList::default()
+            }
+        }
     }
 
     /// Execution block that the payload prepared for this context will extend.
@@ -3094,16 +3308,38 @@ fn prepare_gloas_scoring_state<P: Preset>(
     block: &mut GloasBeaconBlock<P>,
     parent_requests: impl FnOnce(H256) -> Result<Option<GloasExecutionRequests<P>>>,
 ) -> Result<Hc<GloasBeaconState<P>>> {
-    let parent_bid = &state.latest_execution_payload_bid;
-    block.body.parent_execution_requests = if block
-        .body
-        .signed_execution_payload_bid
-        .message
-        .parent_block_hash
-        == parent_bid.block_hash
+    prepare_post_gloas_scoring_state(
+        config,
+        pubkey_cache,
+        state,
+        block.parent_root,
+        block
+            .body
+            .signed_execution_payload_bid
+            .message
+            .parent_block_hash,
+        &mut block.body.parent_execution_requests,
+        parent_requests,
+    )
+}
+
+/// Fills in `parent_execution_requests` and returns `state` with the parent payload applied,
+/// which is the state attestations must be scored against. Shared by every post-Gloas phase,
+/// since their blocks differ only in fields this does not touch.
+fn prepare_post_gloas_scoring_state<P: Preset, S: PostGloasBeaconState<P> + Clone>(
+    config: &ChainConfig,
+    pubkey_cache: &PubkeyCache,
+    state: &S,
+    parent_root: H256,
+    parent_block_hash: ExecutionBlockHash,
+    parent_execution_requests: &mut GloasExecutionRequests<P>,
+    parent_requests: impl FnOnce(H256) -> Result<Option<GloasExecutionRequests<P>>>,
+) -> Result<S> {
+    let parent_bid = state.latest_execution_payload_bid();
+    *parent_execution_requests = if parent_block_hash == parent_bid.block_hash
         && config.phase_at_slot::<P>(parent_bid.slot) >= Phase::Gloas
     {
-        parent_requests(block.parent_root)?
+        parent_requests(parent_root)?
             .ok_or_else(|| anyhow!("missing FULL parent payload envelope"))?
     } else {
         GloasExecutionRequests::default()
@@ -3113,12 +3349,8 @@ fn prepare_gloas_scoring_state<P: Preset>(
         config,
         pubkey_cache,
         &mut scoring_state,
-        block
-            .body
-            .signed_execution_payload_bid
-            .message
-            .parent_block_hash,
-        &block.body.parent_execution_requests,
+        parent_block_hash,
+        parent_execution_requests,
     )?;
     Ok(scoring_state)
 }
@@ -3550,6 +3782,12 @@ mod gloas_scoring_tests {
             engine,
             pool.clone_arc(),
             bls_pool,
+            RandaoCommitmentRegistrationPool::new(
+                controller.clone_arc(),
+                futures::channel::mpsc::unbounded().0,
+            )
+            .0,
+            Arc::new(HashChainStore::new()),
             sync_pool,
             payload_pool,
             None,
@@ -4326,6 +4564,12 @@ mod payload_id_tests {
                 execution_engine,
                 attestation_agg_pool,
                 bls_to_execution_change_pool,
+                RandaoCommitmentRegistrationPool::new(
+                    controller.clone_arc(),
+                    futures::channel::mpsc::unbounded().0,
+                )
+                .0,
+                Arc::new(HashChainStore::new()),
                 sync_committee_agg_pool,
                 payload_attestation_agg_pool,
                 None,

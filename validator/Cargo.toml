@@ -46,6 +46,7 @@ operation_pools = { workspace = true }
 p2p = { workspace = true }
 prometheus_metrics = { workspace = true }
 rand = { workspace = true }
+randao_chain = { workspace = true }
 reqwest = { workspace = true }
 scc = { workspace = true }
 serde = { workspace = true }

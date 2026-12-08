@@ -914,6 +914,7 @@ dependencies = [
  "operation_pools",
  "prometheus_metrics",
  "pubkey_cache",
+ "randao_chain",
  "reqwest 0.13.5",
  "serde",
  "serde_utils",
@@ -3710,6 +3711,7 @@ dependencies = [
  "hex-literal",
  "itertools 0.14.0",
  "sha2 0.10.9",
+ "tiny-keccak",
 ]
 
 [[package]]
@@ -4035,6 +4037,7 @@ dependencies = [
  "predefined_chains",
  "prometheus_metrics",
  "pubkey_cache",
+ "randao_chain",
  "reqwest 0.13.5",
  "scc",
  "serde",
@@ -7188,6 +7191,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "randao_chain"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "helper_functions",
+ "rand 0.8.8",
+ "types",
+]
+
+[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7629,6 +7642,7 @@ dependencies = [
  "prometheus-client",
  "prometheus_metrics",
  "pubkey_cache",
+ "randao_chain",
  "rayon",
  "reqwest 0.13.5",
  "reth-libmdbx",
@@ -9927,6 +9941,7 @@ dependencies = [
  "prometheus_metrics",
  "pubkey_cache",
  "rand 0.8.8",
+ "randao_chain",
  "reqwest 0.13.5",
  "scc",
  "serde",

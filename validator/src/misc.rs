@@ -13,8 +13,12 @@ use helper_functions::{
     accessors,
     misc::{compute_epoch_at_slot, compute_start_slot_at_epoch},
 };
-use operation_pools::{AttestationAggPool, PayloadAttestationAggPool, SyncCommitteeAggPool};
+use operation_pools::{
+    AttestationAggPool, PayloadAttestationAggPool, RandaoCommitmentRegistrationPool,
+    SyncCommitteeAggPool,
+};
 use rand::Rng;
+use randao_chain::HashChainStore;
 use ssz::BitVector;
 use tokio::sync::Mutex;
 use typenum::{True, U1, U8, Unsigned as _, assert_type, op};
@@ -134,6 +138,9 @@ pub struct LocalChain<P: Preset, W: Wait> {
     pub payload_attestation_agg_pool: Arc<PayloadAttestationAggPool<P, W>>,
     pub event_channels: Arc<EventChannels<P>>,
     pub builder_api: Option<Arc<BuilderApi>>,
+    pub randao_commitment_registration_pool: Arc<RandaoCommitmentRegistrationPool>,
+    /// Shared with the block producer, which reveals from the chains registered here.
+    pub hash_chain_store: Arc<HashChainStore>,
 }
 
 impl<P: Preset, W: Wait> ChainSource<P, W> {

@@ -3,6 +3,7 @@ pub mod altair;
 pub mod bellatrix;
 pub mod capella;
 pub mod deposit_signatures;
+pub mod eip8321;
 pub mod electra;
 pub mod error;
 pub mod fork;

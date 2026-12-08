@@ -30,6 +30,7 @@ use types::{
         beacon_state::BeaconState as DenebBeaconState,
         containers::ExecutionPayloadHeader as DenebExecutionPayloadHeader,
     },
+    eip8321::{beacon_state::BeaconState as Eip8321BeaconState, consts::UNSET_RANDAO_COMMITMENT},
     electra::{
         beacon_state::BeaconState as ElectraBeaconState,
         consts::UNSET_DEPOSIT_REQUESTS_START_INDEX, containers::PendingDeposit,
@@ -956,6 +957,147 @@ pub fn upgrade_to_gloas<P: Preset>(
     Ok(post_state)
 }
 
+/// [`upgrade_to_eip8321`](https://github.com/lukassta/consensus-specs/blob/eip8321-gloas-keccak/specs/_features/eip8321/fork.md#fork-to-eip-8321)
+///
+/// Every validator starts unregistered, on the legacy BLS reveal path.
+#[expect(clippy::too_many_lines)]
+pub fn upgrade_to_eip8321<P: Preset>(
+    config: &Config,
+    pre: GloasBeaconState<P>,
+) -> Result<Eip8321BeaconState<P>> {
+    let epoch = accessors::get_current_epoch(&pre);
+
+    let GloasBeaconState {
+        genesis_time,
+        genesis_validators_root,
+        slot,
+        fork,
+        latest_block_header,
+        block_roots,
+        state_roots,
+        historical_roots,
+        eth1_data,
+        eth1_data_votes,
+        eth1_deposit_index,
+        validators,
+        balances,
+        randao_mixes,
+        slashings,
+        previous_epoch_participation,
+        current_epoch_participation,
+        justification_bits,
+        previous_justified_checkpoint,
+        current_justified_checkpoint,
+        finalized_checkpoint,
+        inactivity_scores,
+        current_sync_committee,
+        next_sync_committee,
+        latest_block_hash,
+        next_withdrawal_index,
+        next_withdrawal_validator_index,
+        historical_summaries,
+        deposit_requests_start_index,
+        deposit_balance_to_consume,
+        exit_balance_to_consume,
+        earliest_exit_epoch,
+        consolidation_balance_to_consume,
+        earliest_consolidation_epoch,
+        pending_deposits,
+        pending_partial_withdrawals,
+        pending_consolidations,
+        proposer_lookahead,
+        builders,
+        next_withdrawal_builder_index,
+        execution_payload_availability,
+        builder_pending_payments,
+        builder_pending_withdrawals,
+        latest_execution_payload_bid,
+        payload_expected_withdrawals,
+        ptc_window,
+        cache,
+    } = pre;
+
+    let fork = Fork {
+        previous_version: fork.current_version,
+        current_version: config.eip8321_fork_version,
+        epoch,
+    };
+
+    // > [New in EIP8321]
+    let randao_commitments = PersistentProgressiveList::try_from_iter(core::iter::repeat_n(
+        UNSET_RANDAO_COMMITMENT,
+        validators.len_usize(),
+    ))?;
+
+    Ok(Eip8321BeaconState {
+        // > Versioning
+        genesis_time,
+        genesis_validators_root,
+        slot,
+        fork,
+        // > History
+        latest_block_header,
+        block_roots,
+        state_roots,
+        historical_roots,
+        // > Eth1
+        eth1_data,
+        eth1_data_votes,
+        eth1_deposit_index,
+        // > Registry
+        validators,
+        balances,
+        // > Randomness
+        randao_mixes,
+        // > Slashings
+        slashings,
+        // > Participation
+        previous_epoch_participation,
+        current_epoch_participation,
+        // > Finality
+        justification_bits,
+        previous_justified_checkpoint,
+        current_justified_checkpoint,
+        finalized_checkpoint,
+        // > Inactivity
+        inactivity_scores,
+        // > Sync
+        current_sync_committee,
+        next_sync_committee,
+        // > Execution
+        latest_block_hash,
+        // > Withdrawals
+        next_withdrawal_index,
+        next_withdrawal_validator_index,
+        // > Deep history valid from Capella onwards
+        historical_summaries,
+        deposit_requests_start_index,
+        deposit_balance_to_consume,
+        exit_balance_to_consume,
+        earliest_exit_epoch,
+        consolidation_balance_to_consume,
+        earliest_consolidation_epoch,
+        pending_deposits,
+        pending_partial_withdrawals,
+        pending_consolidations,
+        proposer_lookahead,
+        // > ePBS
+        builders,
+        next_withdrawal_builder_index,
+        execution_payload_availability,
+        builder_pending_payments,
+        builder_pending_withdrawals,
+        latest_execution_payload_bid,
+        payload_expected_withdrawals,
+        ptc_window,
+        // > Hash-chain RANDAO
+        randao_commitments,
+        pending_randao_commitments: PersistentProgressiveList::default(),
+        // Cache
+        cache,
+    })
+}
+
 fn initialize_proposer_lookahead<P: Preset>(
     config: &Config,
     state: &ElectraBeaconState<P>,
@@ -1181,6 +1323,16 @@ mod spec_tests {
         run_gloas_case::<Minimal>(case);
     }
 
+    #[test_resources("consensus-spec-tests/tests/mainnet/eip8321/fork/*/*/*")]
+    fn eip8321_mainnet(case: Case) {
+        run_eip8321_case::<Mainnet>(case);
+    }
+
+    #[test_resources("consensus-spec-tests/tests/minimal/eip8321/fork/*/*/*")]
+    fn eip8321_minimal(case: Case) {
+        run_eip8321_case::<Minimal>(case);
+    }
+
     fn run_altair_case<P: Preset>(case: Case) {
         let pre = case.ssz_default("pre");
         let expected_post = case.ssz_default("post");
@@ -1246,6 +1398,16 @@ mod spec_tests {
 
         let actual_post = upgrade_to_gloas::<P>(&P::default_config(), &pubkey_cache, pre)
             .expect("upgrade from Fulu to Gloas should succeed");
+
+        assert_eq!(actual_post, expected_post);
+    }
+
+    fn run_eip8321_case<P: Preset>(case: Case) {
+        let pre = case.ssz_default("pre");
+        let expected_post = case.ssz_default("post");
+
+        let actual_post = upgrade_to_eip8321::<P>(&P::default_config(), pre)
+            .expect("upgrade from Gloas to EIP-8321 should succeed");
 
         assert_eq!(actual_post, expected_post);
     }

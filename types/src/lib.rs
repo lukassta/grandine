@@ -132,10 +132,19 @@ pub mod gloas {
     mod spec_tests;
 }
 
+pub mod eip8321 {
+    pub mod beacon_state;
+    pub mod consts;
+    pub mod containers;
+    #[cfg(not(target_os = "zkvm"))]
+    pub mod storage;
+}
+
 pub use collections::{
     Balances, BuilderPendingPayments, BuilderPendingWithdrawals, Builders,
     PayloadExpectedWithdrawals, PendingConsolidations, PendingDeposits, PendingPartialWithdrawals,
-    ProposerLookahead, Ptc, PtcWindow, RandaoMixes, Validators,
+    PendingRandaoCommitments, ProposerLookahead, Ptc, PtcWindow, RandaoCommitments, RandaoMixes,
+    Validators,
 };
 
 mod collections;

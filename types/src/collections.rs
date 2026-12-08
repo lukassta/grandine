@@ -16,6 +16,7 @@ use typenum::{U64, U512};
 use crate::{
     altair::primitives::ParticipationFlags,
     capella::containers::{HistoricalSummary, Withdrawal},
+    eip8321::containers::PendingRandaoCommitment,
     electra::containers::{PendingConsolidation, PendingDeposit, PendingPartialWithdrawal},
     gloas::{
         containers::{Builder, BuilderPendingPayment, BuilderPendingWithdrawal},
@@ -104,6 +105,11 @@ pub type BuilderPendingPayments<P> = PersistentVector<
 pub type BuilderPendingWithdrawals = PersistentProgressiveList<BuilderPendingWithdrawal>;
 
 pub type PayloadExpectedWithdrawals = PersistentProgressiveList<Withdrawal>;
+
+// EIP-8321
+pub type RandaoCommitments = PersistentProgressiveList<H256>;
+
+pub type PendingRandaoCommitments = PersistentProgressiveList<PendingRandaoCommitment>;
 
 pub type Ptc<P> = ContiguousVector<ValidatorIndex, <P as Preset>::PtcSize>;
 

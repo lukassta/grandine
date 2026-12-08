@@ -295,7 +295,9 @@ impl DerivedFieldsV1 {
                 blocks,
                 end,
             )?),
-            Phase::Gloas => Self::Gloas(GloasDerivedFields::new(
+            // EIP-8321 changes only how RANDAO is mixed, not what is derived, so it shares
+            // the Gloas layout and its stored tag.
+            Phase::Gloas | Phase::Eip8321 => Self::Gloas(GloasDerivedFields::new(
                 config,
                 pubkey_cache,
                 state,

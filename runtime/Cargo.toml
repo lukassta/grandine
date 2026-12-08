@@ -57,6 +57,7 @@ predefined_chains = { workspace = true }
 prometheus_metrics = { workspace = true }
 prometheus-client = { workspace = true }
 pubkey_cache = { workspace = true }
+randao_chain = { workspace = true }
 rayon = { workspace = true }
 reqwest = { workspace = true }
 scc = { workspace = true }

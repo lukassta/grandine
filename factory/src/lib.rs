@@ -41,6 +41,9 @@ use types::{
         ExecutionPayload as DenebExecutionPayload,
     },
     deneb::primitives::KzgCommitment,
+    eip8321::containers::{
+        BeaconBlock as Eip8321BeaconBlock, BeaconBlockBody as Eip8321BeaconBlockBody,
+    },
     electra::containers::{
         Attestation as ElectraAttestation, BeaconBlock as ElectraBeaconBlock,
         BeaconBlockBody as ElectraBeaconBlockBody,
@@ -603,15 +606,17 @@ pub fn execution_payload<P: Preset>(
             ..CapellaExecutionPayload::default()
         }
         .into(),
-        Phase::Deneb | Phase::Electra | Phase::Fulu | Phase::Gloas => DenebExecutionPayload {
-            parent_hash,
-            prev_randao,
-            timestamp,
-            block_hash,
-            withdrawals,
-            ..DenebExecutionPayload::default()
+        Phase::Deneb | Phase::Electra | Phase::Fulu | Phase::Gloas | Phase::Eip8321 => {
+            DenebExecutionPayload {
+                parent_hash,
+                prev_randao,
+                timestamp,
+                block_hash,
+                withdrawals,
+                ..DenebExecutionPayload::default()
+            }
+            .into()
         }
-        .into(),
     };
 
     Ok(execution_payload)
@@ -834,6 +839,23 @@ fn block_with_parent_payload<P: Preset>(
                 deposits: deposits.into(),
                 sync_aggregate,
                 ..GloasBeaconBlockBody::default()
+            },
+        }))
+        .with_signed_execution_payload_bid(signed_execution_payload_bid),
+        // Factory proposers never register a hash chain, so the BLS RANDAO reveal stays valid.
+        Phase::Eip8321 => BeaconBlock::from(Hc::new(Eip8321BeaconBlock {
+            slot,
+            proposer_index,
+            parent_root,
+            state_root: H256::zero(),
+            body: Eip8321BeaconBlockBody {
+                randao_reveal,
+                eth1_data,
+                graffiti,
+                attestations: gloas_attestations.try_into()?,
+                deposits: deposits.into(),
+                sync_aggregate,
+                ..Eip8321BeaconBlockBody::default()
             },
         }))
         .with_signed_execution_payload_bid(signed_execution_payload_bid),

@@ -42,6 +42,9 @@ impl<'block, P: Preset> SigningRequest<'block, P> {
             SigningMessage::ValidatorRegistration(_) => MessageType::ValidatorRegistration,
             SigningMessage::VoluntaryExit(_) => MessageType::VoluntaryExit,
             SigningMessage::ProposerPreferences(_) => MessageType::ProposerPreferences,
+            SigningMessage::RandaoCommitmentRegistration(_) => {
+                MessageType::RandaoCommitmentRegistration
+            }
             SigningMessage::BuilderRequestAuth(_) => MessageType::BuilderRequestAuth,
         };
 
@@ -76,6 +79,7 @@ enum MessageType {
     VoluntaryExit,
     ProposerPreferences,
     BuilderRequestAuth,
+    RandaoCommitmentRegistration,
 }
 
 #[derive(Debug, Deserialize)]
