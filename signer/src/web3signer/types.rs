@@ -115,6 +115,7 @@ mod tests {
                 "VOLUNTARY_EXIT",
                 "PROPOSER_PREFERENCES",
                 "BUILDER_REQUEST_AUTH",
+                "RANDAO_COMMITMENT_REGISTRATION",
             ],
         );
     }

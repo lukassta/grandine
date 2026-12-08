@@ -10,7 +10,6 @@ use clock::Tick;
 use database::Database;
 use dedicated_executor::DedicatedExecutor;
 use deposit_tree::DepositTree;
-use enum_iterator::Sequence as _;
 use eth1::Eth1Config;
 use eth1_api::{Eth1Api, Eth1ExecutionEngine, ExecutionService};
 #[cfg(feature = "eth2-cache")]
@@ -44,7 +43,7 @@ use tokio::runtime::Builder;
 use types::{
     combined::{BeaconState, SignedBeaconBlock},
     config::Config as ChainConfig,
-    nonstandard::{FinalizedCheckpoint, Phase, StorageMode},
+    nonstandard::{FinalizedCheckpoint, StorageMode},
     phase0::primitives::{ExecutionAddress, H256, NodeId},
     preset::{Mainnet, Minimal, Preset},
     traits::BeaconState as _,
@@ -673,9 +672,12 @@ impl Context<Minimal> {
             &chain_config,
             &pubkey_cache,
             genesis_state,
-            Phase::CARDINALITY
-                .try_into()
-                .expect("number of phases should fit in u64"),
+            // Up to the epoch after the last fork that `rapid_upgrade` schedules.
+            // EIP-8321 is a feature fork and stays unscheduled.
+            chain_config
+                .gloas_fork_epoch
+                .checked_add(1)
+                .expect("Gloas fork epoch should be scheduled in rapid upgrade configuration"),
         )
         .expect("blocks should be constructed successfully");
 
