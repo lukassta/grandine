@@ -944,16 +944,19 @@ impl Config {
     pub fn rapid_upgrade(mut self) -> Self {
         self.config_name.to_mut().insert_str(0, "rapid-upgrade-");
 
-        // EIP-8321 is a feature fork. Like upstream configurations, it stays unscheduled
-        // unless a configuration schedules it explicitly.
-        for ((phase, field), epoch) in self.fork_epochs_mut().zip(1..) {
-            *field = if phase == Phase::Eip8321 {
-                FAR_FUTURE_EPOCH
-            } else {
-                epoch
-            };
+        for ((_, field), epoch) in self.fork_epochs_mut().zip(1..) {
+            *field = epoch;
         }
 
+        self
+    }
+
+    /// Unschedules feature forks, which are not part of upstream configurations.
+    ///
+    /// Useful with [`Self::rapid_upgrade`] for tests whose expectations predate them.
+    #[must_use]
+    pub const fn without_feature_forks(mut self) -> Self {
+        self.eip8321_fork_epoch = FAR_FUTURE_EPOCH;
         self
     }
 

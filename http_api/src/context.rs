@@ -614,7 +614,9 @@ impl Context<Minimal> {
     }
 
     pub fn minimal_rapid_upgrade_none() -> Self {
-        let chain_config = ChainConfig::minimal().rapid_upgrade();
+        let chain_config = ChainConfig::minimal()
+            .rapid_upgrade()
+            .without_feature_forks();
         let pubkey_cache = PubkeyCache::default();
         let (genesis_state, deposit_tree) = Self::min_genesis_state(&chain_config, &pubkey_cache);
         let anchor_checkpoint_provider =
@@ -637,7 +639,9 @@ impl Context<Minimal> {
     }
 
     pub fn minimal_rapid_upgrade_all_keys() -> Self {
-        let chain_config = ChainConfig::minimal().rapid_upgrade();
+        let chain_config = ChainConfig::minimal()
+            .rapid_upgrade()
+            .without_feature_forks();
         let pubkey_cache = PubkeyCache::default();
         let (genesis_state, deposit_tree) = Self::min_genesis_state(&chain_config, &pubkey_cache);
         let validator_keys = Self::interop_validator_keys(genesis_state.validators().len_u64());
@@ -661,7 +665,9 @@ impl Context<Minimal> {
     }
 
     pub fn minimal_rapid_upgrade_all_phases_all_keys() -> Self {
-        let chain_config = ChainConfig::minimal().rapid_upgrade();
+        let chain_config = ChainConfig::minimal()
+            .rapid_upgrade()
+            .without_feature_forks();
         let pubkey_cache = PubkeyCache::default();
         let (genesis_state, deposit_tree) = Self::min_genesis_state(&chain_config, &pubkey_cache);
         let anchor_checkpoint_provider =

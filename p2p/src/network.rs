@@ -3497,7 +3497,7 @@ mod tests {
         expected_version_phase: Phase,
         expected_next_fork_epoch: Epoch,
     ) {
-        let mut chain_config = Config::mainnet().rapid_upgrade();
+        let mut chain_config = Config::mainnet().rapid_upgrade().without_feature_forks();
         chain_config.fulu_fork_epoch = fulu_fork_epoch;
         chain_config.gloas_fork_epoch = gloas_fork_epoch;
         chain_config.blob_schedule = bpo_epochs
