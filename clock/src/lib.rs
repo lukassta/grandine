@@ -472,6 +472,14 @@ pub fn ticks<P: Preset>(
     config: &Config,
     genesis_time_in_ms: u64,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<Tick>> + Send + '_>>> {
+    ticks_with_wall_clock::<P>(config, genesis_time_in_ms, WallClockSource::SystemTime)
+}
+
+fn ticks_with_wall_clock<P: Preset>(
+    config: &Config,
+    genesis_time_in_ms: u64,
+    wall_clock_source: WallClockSource,
+) -> Result<Pin<Box<dyn Stream<Item = Result<Tick>> + Send + '_>>> {
     // We assume the `Instant` and `SystemTime` obtained here correspond to the same point in time.
     // This is slightly inaccurate but the error will probably be negligible compared to clock
     // differences between different nodes in the network.
@@ -486,9 +494,21 @@ pub fn ticks<P: Preset>(
         false,
     )?;
 
+    let wall_clock = WallClock {
+        source: wall_clock_source,
+        anchor_instant: now_instant,
+        anchor_unix_time: now_system_time.duration_since(SystemTime::UNIX_EPOCH)?,
+    };
+
+    // Wall-clock time of the next tick, measured from the Unix epoch.
+    let next_tick_time = wall_clock
+        .anchor_unix_time
+        .checked_add(next_instant.duration_since(now_instant))
+        .ok_or(ClockError::NextInstantOverflow)?;
+
     Ok(Box::pin(futures::stream::try_unfold(
-        (next_tick, next_instant),
-        move |(mut next_tick, mut deadline)| {
+        (next_tick, next_tick_time, next_instant),
+        move |(mut next_tick, mut next_tick_time, mut deadline)| {
             async move {
                 loop {
                     tokio::time::sleep_until(deadline).await;
@@ -497,18 +517,73 @@ pub fn ticks<P: Preset>(
                     next_tick = current_tick.next::<P>(config)?;
 
                     // Tick durations differ between intervals and change at the fork boundary.
-                    deadline = deadline
+                    next_tick_time = next_tick_time
                         .checked_add(current_tick.duration::<P>(config))
+                        .ok_or(ClockError::NextInstantOverflow)?;
+
+                    // Map every deadline from the wall clock instead of adding durations to the
+                    // previous `Instant`. The monotonic clock can drift from the wall clock (by
+                    // about 50 ppm under WSL2). With a single mapping made at startup, ticks would
+                    // fire progressively early, and blocks proposed slightly before their slot
+                    // starts can be ignored by peers.
+                    let (now_instant, now_unix_time) = wall_clock.now();
+
+                    deadline = deadline_for_tick(next_tick_time, now_instant, now_unix_time)
                         .ok_or(ClockError::NextInstantOverflow)?;
 
                     // Emit only ticks that the application currently uses.
                     if current_tick.is_emitted() {
-                        return Ok(Some((current_tick, (next_tick, deadline))));
+                        return Ok(Some((current_tick, (next_tick, next_tick_time, deadline))));
                     }
                 }
             }
         },
     )))
+}
+
+#[derive(Clone, Copy)]
+enum WallClockSource {
+    SystemTime,
+    // The wall clock as mapped from the monotonic clock at startup.
+    // Tests use this because paused Tokio time does not move `SystemTime`.
+    #[cfg_attr(not(test), expect(dead_code))]
+    Monotonic,
+}
+
+#[derive(Clone, Copy)]
+struct WallClock {
+    source: WallClockSource,
+    anchor_instant: tokio::time::Instant,
+    anchor_unix_time: Duration,
+}
+
+impl WallClock {
+    // Current readings of the monotonic clock and the wall clock (from the Unix epoch).
+    fn now(&self) -> (tokio::time::Instant, Duration) {
+        let now_instant = tokio::time::Instant::now();
+
+        let now_unix_time = match self.source {
+            WallClockSource::SystemTime => SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or(self.anchor_unix_time),
+            WallClockSource::Monotonic => self
+                .anchor_unix_time
+                .saturating_add(now_instant.duration_since(self.anchor_instant)),
+        };
+
+        (now_instant, now_unix_time)
+    }
+}
+
+// The `Instant` at which a tick at wall-clock time `tick_time` should fire,
+// given simultaneous readings of both clocks.
+// A tick that is already due fires immediately.
+fn deadline_for_tick(
+    tick_time: Duration,
+    now_instant: tokio::time::Instant,
+    now_unix_time: Duration,
+) -> Option<tokio::time::Instant> {
+    now_instant.checked_add(tick_time.saturating_sub(now_unix_time))
 }
 
 /// Whether `time` falls in `slot`, less than `due_bps` basis points after its start.
@@ -792,7 +867,7 @@ mod tests {
         .expect("genesis_time_in_ms should fit in u64");
 
         let config = Config::mainnet();
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
         let mut next_tick = || ticks.next().now_or_never().flatten().transpose();
 
         assert_eq!(next_tick()?, None);
@@ -875,7 +950,7 @@ mod tests {
         )
         .expect("genesis_time_in_ms should fit in u64");
 
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
 
         assert_eq!(next_tick(&mut ticks)?, None);
 
@@ -968,7 +1043,7 @@ mod tests {
         .expect("genesis_time_in_ms should fit in u64");
 
         let config = custom_due_bps_config();
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
 
         tokio::time::advance(Duration::from_secs(1)).await;
 
@@ -1027,7 +1102,7 @@ mod tests {
 
         let config = Config::mainnet().start_and_stay_in(Phase::Gloas);
         let tick_duration = Duration::from_millis(750);
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
         let mut next_tick = || ticks.next().now_or_never().flatten().transpose();
 
         assert_eq!(next_tick()?, None);
@@ -1125,7 +1200,7 @@ mod tests {
         .expect("genesis_time_in_ms should fit in u64");
 
         let config = Config::mainnet();
-        let mut ticks = ticks::<Mainnet>(&config, genesis_time_in_ms)?;
+        let mut ticks = paused_ticks::<Mainnet>(&config, genesis_time_in_ms)?;
         let mut next_tick = || ticks.next().now_or_never().flatten().transpose();
 
         assert_eq!(next_tick()?, None);
@@ -1151,6 +1226,43 @@ mod tests {
         Ok(())
     }
 
+    // `ticks` with a wall clock that follows paused Tokio time.
+    fn paused_ticks<P: Preset>(
+        config: &Config,
+        genesis_time_in_ms: u64,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<Tick>> + Send + '_>>> {
+        ticks_with_wall_clock::<P>(config, genesis_time_in_ms, WallClockSource::Monotonic)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_for_tick_follows_the_wall_clock() {
+        let now_instant = tokio::time::Instant::now();
+        let tick_time = Duration::from_secs(1_000_006);
+
+        // Both clocks agree: the tick is 6 seconds away.
+        assert_eq!(
+            deadline_for_tick(tick_time, now_instant, Duration::from_secs(1_000_000)),
+            Some(now_instant + Duration::from_secs(6)),
+        );
+
+        // The wall clock runs 20 ms behind what the monotonic clock implies.
+        // Without remapping, the tick would fire 20 ms before its wall-clock time.
+        assert_eq!(
+            deadline_for_tick(
+                tick_time,
+                now_instant,
+                Duration::from_secs(1_000_000) - Duration::from_millis(20),
+            ),
+            Some(now_instant + Duration::from_millis(6_020)),
+        );
+
+        // A tick that is already due fires immediately.
+        assert_eq!(
+            deadline_for_tick(tick_time, now_instant, Duration::from_secs(1_000_010)),
+            Some(now_instant),
+        );
+    }
+
     #[tokio::test]
     async fn ticks_does_not_panic() {
         let configs = [
@@ -1172,7 +1284,7 @@ mod tests {
         ];
 
         for (config, genesis_time_in_ms) in configs.iter().cartesian_product(genesis_times) {
-            ticks::<Mainnet>(config, genesis_time_in_ms).ok();
+            paused_ticks::<Mainnet>(config, genesis_time_in_ms).ok();
         }
     }
 
@@ -1197,7 +1309,7 @@ mod tests {
         ];
 
         for (config, genesis_time_in_ms) in configs.iter().cartesian_product(genesis_times) {
-            ticks::<Mainnet>(config, genesis_time_in_ms).ok();
+            paused_ticks::<Mainnet>(config, genesis_time_in_ms).ok();
         }
     }
 
